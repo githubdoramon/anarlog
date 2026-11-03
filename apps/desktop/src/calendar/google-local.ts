@@ -37,10 +37,6 @@ type GoogleCalendarListEntry = {
   accessRole?: string;
 };
 
-type GoogleCalendarListResponse = {
-  items?: GoogleCalendarListEntry[];
-};
-
 type GoogleEventDateTime = {
   date?: string;
   dateTime?: string;
@@ -78,10 +74,6 @@ type GoogleEvent = {
   };
 };
 
-type GoogleEventsResponse = {
-  items?: GoogleEvent[];
-};
-
 async function storeTokens(tokens: GoogleTokenResponse) {
   const stored: StoredGoogleTokens = {
     ...tokens,
@@ -90,12 +82,20 @@ async function storeTokens(tokens: GoogleTokenResponse) {
       : null,
   };
 
-  await store2Commands.setStr(
+  await persistGoogleTokens(JSON.stringify(stored));
+}
+
+async function persistGoogleTokens(value: string) {
+  const write = await store2Commands.setStr(
     GOOGLE_STORE_SCOPE,
     GOOGLE_TOKENS_KEY,
-    JSON.stringify(stored),
+    value,
   );
-  await store2Commands.save();
+  if (write.status === "error")
+    throw new Error("Could not write Google Calendar credentials");
+  const save = await store2Commands.save();
+  if (save.status === "error")
+    throw new Error("Could not persist Google Calendar credentials");
   window.localStorage.removeItem(GOOGLE_OAUTH_TOKENS_KEY);
 }
 
@@ -104,7 +104,9 @@ export async function hasGoogleCalendarConnection() {
     GOOGLE_STORE_SCOPE,
     GOOGLE_TOKENS_KEY,
   );
-  if (stored.status === "ok" && stored.data) {
+  if (stored.status === "error")
+    throw new Error("Could not read Google Calendar credentials");
+  if (stored.data) {
     return true;
   }
 
@@ -113,9 +115,7 @@ export async function hasGoogleCalendarConnection() {
     return false;
   }
 
-  await store2Commands.setStr(GOOGLE_STORE_SCOPE, GOOGLE_TOKENS_KEY, legacy);
-  await store2Commands.save();
-  window.localStorage.removeItem(GOOGLE_OAUTH_TOKENS_KEY);
+  await persistGoogleTokens(legacy);
   return true;
 }
 
@@ -135,16 +135,28 @@ async function loadStoredTokens(): Promise<StoredGoogleTokens | null> {
   }
 }
 
-export async function getGoogleCalendarAccessToken() {
+let pendingRefresh: Promise<string> | undefined;
+
+export async function getGoogleCalendarAccessToken(rejectedToken?: string) {
   const stored = await loadStoredTokens();
   if (!stored) {
     throw new Error("Google Calendar is not connected");
   }
 
-  if (!stored.expires_at || stored.expires_at > Date.now() + 60_000) {
+  if (
+    stored.access_token !== rejectedToken &&
+    (!stored.expires_at || stored.expires_at > Date.now() + 60_000)
+  ) {
     return stored.access_token;
   }
 
+  pendingRefresh ??= refreshGoogleCalendarToken(stored).finally(() => {
+    pendingRefresh = undefined;
+  });
+  return pendingRefresh;
+}
+
+async function refreshGoogleCalendarToken(stored: StoredGoogleTokens) {
   if (!stored.refresh_token) {
     throw new Error("Google Calendar refresh token is missing");
   }
@@ -170,16 +182,17 @@ export async function getGoogleCalendarAccessToken() {
       "Content-Type": "application/x-www-form-urlencoded",
     },
     body,
+    signal: AbortSignal.timeout(30_000),
   });
 
   if (!response.ok) {
-    const errorText = await response.text();
-    console.error("[google-calendar] token refresh failed", {
-      status: response.status,
-      body: errorText,
-    });
+    const failure = await response.json().catch(() => null);
+    const reason =
+      failure?.error === "invalid_grant"
+        ? "reconnect required"
+        : "refresh rejected";
     throw new Error(
-      `Google token refresh failed: ${response.status} ${errorText}`,
+      `Google token refresh failed: ${response.status} (${reason})`,
     );
   }
 
@@ -190,6 +203,7 @@ export async function getGoogleCalendarAccessToken() {
     refresh_token: refreshed.refresh_token ?? stored.refresh_token,
   };
   await storeTokens(next);
+  console.info("[calendar-sync] Google access token refreshed");
   return next.access_token;
 }
 
@@ -249,25 +263,50 @@ export async function connectGoogleCalendarFromCode({
   window.sessionStorage.removeItem(GOOGLE_OAUTH_REDIRECT_URI_KEY);
 }
 
+async function googleCalendarPages<T>(
+  url: URL,
+  initialToken?: string,
+): Promise<T[]> {
+  let token = initialToken ?? (await getGoogleCalendarAccessToken());
+  const items: T[] = [];
+  do {
+    const request = () =>
+      fetch(url, {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(30_000),
+      });
+    let response = await request();
+    if (response.status === 401) {
+      console.warn(
+        "[calendar-sync] Google rejected access token, retrying with refreshed credentials",
+      );
+      token = await getGoogleCalendarAccessToken(token);
+      response = await request();
+    }
+    if (!response.ok)
+      throw new Error(`Google Calendar HTTP ${response.status}`);
+    const page = (await response.json()) as {
+      items?: T[];
+      nextPageToken?: string;
+    };
+    items.push(...(page.items ?? []));
+    if (!page.nextPageToken) return items;
+    url.searchParams.set("pageToken", page.nextPageToken);
+  } while (true);
+}
+
+export function listGoogleLocalCalendars(accessToken?: string) {
+  return googleCalendarPages<GoogleCalendarListEntry>(
+    new URL("https://www.googleapis.com/calendar/v3/users/me/calendarList"),
+    accessToken,
+  );
+}
+
 async function syncGoogleCalendarList(
   store: Store<Schemas>,
   accessToken: string,
 ) {
-  const response = await fetch(
-    "https://www.googleapis.com/calendar/v3/users/me/calendarList",
-    {
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
-    },
-  );
-
-  if (!response.ok) {
-    throw new Error(`Google calendar list failed: ${response.status}`);
-  }
-
-  const data = (await response.json()) as GoogleCalendarListResponse;
-  const calendars = data.items ?? [];
+  const calendars = await listGoogleLocalCalendars(accessToken);
   const userId = String(store.getValue("user_id") ?? DEFAULT_USER_ID);
 
   store.transaction(() => {
@@ -308,7 +347,6 @@ export async function listGoogleLocalEvents({
   from: Date;
   to: Date;
 }) {
-  const accessToken = await getGoogleCalendarAccessToken();
   const url = new URL(
     `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events`,
   );
@@ -318,25 +356,8 @@ export async function listGoogleLocalEvents({
   url.searchParams.set("orderBy", "startTime");
   url.searchParams.set("showDeleted", "false");
 
-  const response = await fetch(url, {
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-    },
-  });
-
-  if (!response.ok) {
-    const errorText = await response.text();
-    console.error("[google-calendar] events fetch failed", {
-      status: response.status,
-      body: errorText,
-    });
-    throw new Error(
-      `Google events fetch failed: ${response.status} ${errorText}`,
-    );
-  }
-
-  const data = (await response.json()) as GoogleEventsResponse;
-  return (data.items ?? []).filter((event) => event.status !== "cancelled");
+  const items = await googleCalendarPages<GoogleEvent>(url);
+  return items.filter((event) => event.status !== "cancelled");
 }
 
 export type { GoogleEvent };

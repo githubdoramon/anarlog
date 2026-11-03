@@ -96,7 +96,7 @@ type SpeakerAnchor = {
 const MIN_WINDOW_MS = 6000;
 const MAX_WINDOW_MS = 15000;
 const TARGET_WINDOWS_PER_SPEAKER = 5;
-const MAX_WINDOWS_PER_SPEAKER = 8;
+const MAX_CANDIDATE_WINDOWS_PER_SPEAKER = 15;
 const MATCH_WAIT_BUDGET_MS = 60_000;
 const DEFAULT_RETRY_AFTER_MS = 1500;
 const SPEAKER_CONFIRMATION_DEBOUNCE_MS = 30_000;
@@ -489,10 +489,7 @@ function buildEmbeddingWindows(
   }
 
   return [...bySpeaker.values()].flatMap((speakerWindows) =>
-    selectSpreadWindows(speakerWindows, TARGET_WINDOWS_PER_SPEAKER).slice(
-      0,
-      MAX_WINDOWS_PER_SPEAKER,
-    ),
+    selectSpreadWindows(speakerWindows, MAX_CANDIDATE_WINDOWS_PER_SPEAKER),
   );
 }
 
@@ -583,14 +580,11 @@ function voiceWindowId(
   ].join(":");
 }
 
-function selectSpreadWindows(
-  windows: VoiceEmbeddingWindow[],
-  targetCount: number,
-) {
+function selectSpreadWindows<T>(windows: T[], targetCount: number) {
   if (windows.length <= targetCount) {
     return windows;
   }
-  const selected: VoiceEmbeddingWindow[] = [];
+  const selected: T[] = [];
   const step = (windows.length - 1) / (targetCount - 1);
   for (let index = 0; index < targetCount; index++) {
     selected.push(windows[Math.round(index * step)]);
@@ -609,7 +603,11 @@ function buildSpeakerObservationPayload(
     bySpeaker.set(observation.speaker_id, existing);
   }
 
-  return [...bySpeaker.entries()].map(([speakerId, speakerObservations]) => {
+  return [...bySpeaker.entries()].map(([speakerId, candidates]) => {
+    const speakerObservations = selectSpreadWindows(
+      candidates,
+      TARGET_WINDOWS_PER_SPEAKER,
+    );
     const first = speakerObservations[0];
     return {
       speaker_id: speakerId,
@@ -652,45 +650,47 @@ function buildSpeakerConfirmationPayload(
     bySpeaker.set(observation.speaker_id, existing);
   }
 
-  return [...bySpeaker.entries()].flatMap(
-    ([speakerId, speakerObservations]) => {
-      const speaker = speakerById.get(speakerId);
-      const first = speakerObservations[0];
-      if (!speaker || !first) {
-        return [];
-      }
-      const email = speaker.identity.email?.trim() || null;
-      const name = speaker.identity.name?.trim() || null;
-      const contactId = speaker.identity.contact_id?.trim() || null;
-      if (!contactId && !email && !name) {
-        return [];
-      }
-      return [
-        {
-          speaker_id: speakerId,
-          contact_id: contactId,
-          email,
-          name,
-          embeddings: speakerObservations.map(
-            (observation) => observation.embedding,
-          ),
-          embedding_model: first.embedding_model,
-          embedding_dim: first.embedding_dim,
-          windows: speakerObservations.map((observation) => ({
-            id: observation.id,
-            duration_ms: observation.duration_ms,
-            channel: channelName(observation.channel),
-            speaker_index: observation.speaker_index ?? null,
-            word_count: observation.word_count ?? null,
-          })),
-          source:
-            speaker.source === "voice_auto_assignment"
-              ? "accepted_voice_match"
-              : "confirmed_assignment",
-        },
-      ];
-    },
-  );
+  return [...bySpeaker.entries()].flatMap(([speakerId, candidates]) => {
+    const speakerObservations = selectSpreadWindows(
+      candidates,
+      TARGET_WINDOWS_PER_SPEAKER,
+    );
+    const speaker = speakerById.get(speakerId);
+    const first = speakerObservations[0];
+    if (!speaker || !first) {
+      return [];
+    }
+    const email = speaker.identity.email?.trim() || null;
+    const name = speaker.identity.name?.trim() || null;
+    const contactId = speaker.identity.contact_id?.trim() || null;
+    if (!contactId && !email && !name) {
+      return [];
+    }
+    return [
+      {
+        speaker_id: speakerId,
+        contact_id: contactId,
+        email,
+        name,
+        embeddings: speakerObservations.map(
+          (observation) => observation.embedding,
+        ),
+        embedding_model: first.embedding_model,
+        embedding_dim: first.embedding_dim,
+        windows: speakerObservations.map((observation) => ({
+          id: observation.id,
+          duration_ms: observation.duration_ms,
+          channel: channelName(observation.channel),
+          speaker_index: observation.speaker_index ?? null,
+          word_count: observation.word_count ?? null,
+        })),
+        source:
+          speaker.source === "voice_auto_assignment"
+            ? "accepted_voice_match"
+            : "confirmed_assignment",
+      },
+    ];
+  });
 }
 
 function isConfirmableSpeaker(

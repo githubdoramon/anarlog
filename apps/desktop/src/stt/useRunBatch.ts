@@ -15,10 +15,7 @@ import { id } from "~/shared/utils";
 import * as main from "~/store/tinybase/store/main";
 import type { BatchPersistCallback } from "~/store/zustand/listener/transcript";
 import { getTranscriptionLanguages } from "~/stt/capabilities";
-import {
-  getBatchSpeakerBounds,
-  getExpectedRemoteSpeakerCount,
-} from "~/stt/diarization";
+import { getExpectedRemoteSpeakerCount } from "~/stt/diarization";
 import type { SpeakerHintWithId, WordWithId } from "~/stt/types";
 import {
   parseTranscriptHints,
@@ -148,16 +145,8 @@ export const useRunBatch = (sessionId: string) => {
       const createdAt = new Date().toISOString();
       const memoMd = store.getCell("sessions", sessionId, "raw_md");
       let transcriptId: string | null = null;
-      const defaultSpeakerBounds = getBatchSpeakerBounds(
-        getExpectedRemoteSpeakerCount(store, sessionId),
-      );
-      const numSpeakers =
-        options?.numSpeakers ?? defaultSpeakerBounds?.numSpeakers;
-      const maxSpeakers =
-        options?.maxSpeakers ??
-        (typeof numSpeakers === "number"
-          ? undefined
-          : defaultSpeakerBounds?.maxSpeakers);
+      const numSpeakers = options?.numSpeakers;
+      const maxSpeakers = options?.maxSpeakers;
 
       console.info("[stt-batch] run requested", {
         sessionId,
@@ -168,7 +157,7 @@ export const useRunBatch = (sessionId: string) => {
         requestedNumSpeakers: options?.numSpeakers ?? null,
         requestedMinSpeakers: options?.minSpeakers ?? null,
         requestedMaxSpeakers: options?.maxSpeakers ?? null,
-        defaultSpeakerBounds,
+        rosterRemoteCount: getExpectedRemoteSpeakerCount(store, sessionId),
         finalNumSpeakers: numSpeakers ?? null,
         finalMinSpeakers: options?.minSpeakers ?? null,
         finalMaxSpeakers: maxSpeakers ?? null,

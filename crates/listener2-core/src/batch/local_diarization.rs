@@ -1,5 +1,5 @@
 use hypr_audio_utils::Source;
-use hypr_pyannote_local::embedding::EmbeddingExtractor;
+use hypr_embedding::EmbeddingExtractor;
 use hypr_transcribe_core::{TARGET_SAMPLE_RATE, split_resampled_channels};
 use owhisper_interface::{ListenParams, batch};
 
@@ -13,8 +13,8 @@ const MIN_AUTO_SPEAKER_SECONDS: f64 = 3.0;
 const MIN_STABLE_SPEAKER_RUN_SECONDS: f64 = 5.0;
 const MAX_PRE_STABLE_ISLAND_SECONDS: f64 = 8.0;
 const PRE_STABLE_ISLAND_GAP_SECONDS: f64 = 20.0;
-const MAX_AUTO_SPEAKERS: usize = 2;
-const SPEAKER_SIMILARITY_THRESHOLD: f32 = 0.70;
+const MAX_AUTO_SPEAKERS: usize = 8;
+const SPEAKER_SIMILARITY_THRESHOLD: f32 = 0.55;
 const DEBUG_ENV: &str = "LOCAL_DIARIZATION_DEBUG";
 const THRESHOLD_ENV: &str = "LOCAL_DIARIZATION_SIMILARITY_THRESHOLD";
 
@@ -213,33 +213,114 @@ fn compute_turn_speakers(
     target_speakers: usize,
     force_speaker_count: bool,
     channel_idx: usize,
-) -> Result<Vec<usize>, hypr_pyannote_local::Error> {
-    let mut extractor = EmbeddingExtractor::new();
+) -> Result<Vec<usize>, hypr_embedding::Error> {
+    let mut extractor = EmbeddingExtractor::new()?;
     let mut embeddings = Vec::with_capacity(turns.len());
+    let mut anchors = Vec::new();
+    let mut short_anchors = Vec::new();
+    let floor = hypr_embedding::onnx::activity_floor(samples);
 
-    for (turn_idx, turn) in turns.iter().enumerate() {
+    for (idx, turn) in turns.iter().enumerate() {
         let start = seconds_to_sample(turn.start, samples.len());
         let end = seconds_to_sample(turn.end, samples.len());
-        debug_turn_window(channel_idx, turn_idx, turn, start, end, samples.len());
-        if start >= end {
-            continue;
+        debug_turn_window(channel_idx, idx, turn, start, end, samples.len());
+        let audio = samples.get(start..end).unwrap_or_default();
+        let vector = if audio.is_empty() {
+            None
+        } else {
+            extractor.compute_optional(audio)?
+        };
+        if vector.is_some() {
+            let active_samples = hypr_embedding::onnx::active_sample_count(audio, floor);
+            if active_samples as f32 >= 0.45 * audio.len() as f32 {
+                if active_samples >= TARGET_SAMPLE_RATE as usize * 3 / 2
+                    && turn.end - turn.start >= 2.0
+                {
+                    anchors.push(idx);
+                } else if active_samples >= TARGET_SAMPLE_RATE as usize / 2 {
+                    short_anchors.push(idx);
+                }
+            }
         }
-        embeddings.push(extractor.compute(samples[start..end].iter().copied())?);
+        embeddings.push(vector.map(|v| normalize(&v)).unwrap_or_default());
     }
-
-    if embeddings.len() != turns.len() {
-        return Ok(vec![0; turns.len()]);
-    }
-
-    let assignments = cluster_embeddings(
-        &embeddings,
-        target_speakers,
-        force_speaker_count,
-        channel_idx,
-    );
+    let assignments = if force_speaker_count {
+        cluster_fixed_count(&embeddings, target_speakers)
+    } else {
+        if anchors.len() < 2 {
+            anchors.extend(short_anchors);
+        }
+        detect_speakers(&embeddings, &anchors, target_speakers)
+    };
     debug_assignments(channel_idx, turns, &assignments);
 
     Ok(assignments)
+}
+
+fn detect_speakers(embeddings: &[Vec<f32>], anchors: &[usize], limit: usize) -> Vec<usize> {
+    // Bound pairwise work even for multi-hour recordings. Sample across the whole meeting.
+    let count = anchors.len().min(512);
+    if count < 2 {
+        return vec![0; embeddings.len()];
+    }
+    let anchors: Vec<_> = (0..count)
+        .map(|i| &embeddings[anchors[i * (anchors.len() - 1) / (count - 1)]])
+        .collect();
+    let threshold = speaker_similarity_threshold();
+    let neighbours: Vec<Vec<usize>> = anchors
+        .iter()
+        .map(|a| {
+            anchors
+                .iter()
+                .enumerate()
+                .filter_map(|(i, b)| (cosine_similarity(a, b) >= threshold).then_some(i))
+                .collect()
+        })
+        .collect();
+    let mut available = vec![true; count];
+    let mut centers = Vec::new();
+    while centers.len() < limit {
+        let best = (0..count)
+            .filter(|&i| available[i])
+            .map(|i| (i, neighbours[i].iter().filter(|&&j| available[j]).count()))
+            .max_by_key(|&(i, n)| (n, std::cmp::Reverse(i)));
+        let Some((seed, support)) = best else {
+            break;
+        };
+        if support < count.div_ceil(40).max(2) {
+            break;
+        }
+        let mut sum = vec![0.0; anchors[seed].len()];
+        for &j in &neighbours[seed] {
+            if available[j] {
+                for (s, x) in sum.iter_mut().zip(anchors[j]) {
+                    *s += x;
+                }
+                available[j] = false;
+            }
+        }
+        let center = normalize(&sum);
+        // A different delivery from the same voice can be less similar than two clean excerpts.
+        for (available, anchor) in available.iter_mut().zip(&anchors) {
+            if cosine_similarity(anchor, &center) >= 0.40 {
+                *available = false;
+            }
+        }
+        tracing::debug!(
+            support,
+            anchor_count = count,
+            speaker_index = centers.len(),
+            "local_diarization_supported_speaker"
+        );
+        centers.push(center);
+    }
+    if centers.len() < 2 {
+        return vec![0; embeddings.len()];
+    }
+    embeddings
+        .iter()
+        .map(|e| nearest_centroid(e, &centers))
+        .collect()
 }
 
 fn debug_enabled() -> bool {
@@ -317,94 +398,34 @@ fn seconds_to_sample(seconds: f64, sample_count: usize) -> usize {
     ((seconds.max(0.0) * TARGET_SAMPLE_RATE as f64).round() as usize).min(sample_count)
 }
 
-fn cluster_embeddings(
-    embeddings: &[Vec<f32>],
-    target_speakers: usize,
-    force_speaker_count: bool,
-    channel_idx: usize,
-) -> Vec<usize> {
-    if embeddings.is_empty() {
-        return Vec::new();
-    }
-
-    let threshold = speaker_similarity_threshold();
-    let normalized_embeddings = embeddings
-        .iter()
-        .map(|embedding| normalize(embedding))
-        .collect::<Vec<_>>();
-    let mut centroids = initialize_centroids(
-        &normalized_embeddings,
-        target_speakers,
-        force_speaker_count,
-        threshold,
-        channel_idx,
-    );
-
-    if centroids.len() == 1 {
+fn cluster_fixed_count(embeddings: &[Vec<f32>], target_speakers: usize) -> Vec<usize> {
+    if embeddings.len() < 2 || target_speakers <= 1 {
         return vec![0; embeddings.len()];
     }
-
+    let (left, right) = farthest_pair(embeddings);
+    let mut centroids = vec![embeddings[left].clone(), embeddings[right].clone()];
+    while centroids.len() < target_speakers.min(embeddings.len()) {
+        let Some((index, _)) = farthest_from_centroids(embeddings, &centroids) else {
+            break;
+        };
+        centroids.push(embeddings[index].clone());
+    }
     let mut assignments = vec![0; embeddings.len()];
     for _ in 0..8 {
         let mut changed = false;
-        for (idx, embedding) in normalized_embeddings.iter().enumerate() {
+        for (idx, embedding) in embeddings.iter().enumerate() {
             let speaker = nearest_centroid(embedding, &centroids);
             changed |= assignments[idx] != speaker;
             assignments[idx] = speaker;
         }
 
-        centroids = recompute_centroids(&normalized_embeddings, &assignments, centroids.len());
+        centroids = recompute_centroids(embeddings, &assignments, centroids.len());
         if !changed {
             break;
         }
     }
 
     assignments
-}
-
-fn initialize_centroids(
-    normalized_embeddings: &[Vec<f32>],
-    target_speakers: usize,
-    force_speaker_count: bool,
-    threshold: f32,
-    channel_idx: usize,
-) -> Vec<Vec<f32>> {
-    let mut centroids = Vec::new();
-
-    if force_speaker_count && target_speakers > 1 && normalized_embeddings.len() > 1 {
-        let (left, right) = farthest_pair(normalized_embeddings);
-        centroids.push(normalized_embeddings[left].clone());
-        centroids.push(normalized_embeddings[right].clone());
-    } else if let Some(first) = normalized_embeddings.first() {
-        centroids.push(first.clone());
-    }
-
-    while centroids.len() < target_speakers && centroids.len() < normalized_embeddings.len() {
-        let Some((idx, best_similarity)) =
-            farthest_from_centroids(normalized_embeddings, &centroids)
-        else {
-            break;
-        };
-        let creates_speaker = force_speaker_count || best_similarity < threshold;
-        debug_centroid_decision(
-            channel_idx,
-            idx,
-            centroids.len(),
-            target_speakers,
-            threshold,
-            best_similarity,
-            creates_speaker,
-            force_speaker_count,
-        );
-
-        if !creates_speaker {
-            break;
-        }
-
-        centroids.push(normalized_embeddings[idx].clone());
-    }
-
-    centroids
 }
 
 fn farthest_pair(embeddings: &[Vec<f32>]) -> (usize, usize) {
@@ -772,34 +793,6 @@ fn speaker_similarity_threshold() -> f32 {
         .unwrap_or(SPEAKER_SIMILARITY_THRESHOLD)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn debug_centroid_decision(
-    channel_idx: usize,
-    turn_idx: usize,
-    centroid_count: usize,
-    target_speakers: usize,
-    threshold: f32,
-    best_similarity: f32,
-    creates_speaker: bool,
-    force_speaker_count: bool,
-) {
-    if !debug_enabled() {
-        return;
-    }
-
-    tracing::info!(
-        hyprnote.audio.channel = channel_idx,
-        hyprnote.diarization.turn = turn_idx,
-        hyprnote.diarization.centroids = centroid_count,
-        hyprnote.diarization.target_speakers = target_speakers,
-        hyprnote.diarization.threshold = threshold,
-        hyprnote.diarization.best_similarity = best_similarity,
-        hyprnote.diarization.creates_speaker = creates_speaker,
-        hyprnote.diarization.force_speaker_count = force_speaker_count,
-        "local_diarization_centroid_decision"
-    );
-}
-
 fn nearest_centroid(embedding: &[f32], centroids: &[Vec<f32>]) -> usize {
     centroids
         .iter()
@@ -818,7 +811,7 @@ fn recompute_centroids(
     assignments: &[usize],
     speaker_count: usize,
 ) -> Vec<Vec<f32>> {
-    let dim = embeddings.first().map(Vec::len).unwrap_or(0);
+    let dim = embeddings.iter().map(Vec::len).max().unwrap_or(0);
     let mut sums = vec![vec![0.0; dim]; speaker_count];
     let mut counts = vec![0usize; speaker_count];
 
@@ -982,27 +975,26 @@ mod tests {
     }
 
     #[test]
-    fn cluster_embeddings_separates_distant_vectors() {
-        let assignments = cluster_embeddings(
-            &[
-                vec![1.0, 0.0],
-                vec![0.95, 0.05],
-                vec![0.0, 1.0],
-                vec![0.05, 0.95],
-            ],
-            2,
-            false,
-            0,
-        );
-
-        assert_eq!(assignments[0], assignments[1]);
-        assert_eq!(assignments[2], assignments[3]);
-        assert_ne!(assignments[0], assignments[2]);
+    fn auto_count_requires_repeated_voice_evidence() {
+        let embeddings = vec![
+            vec![1.0, 0.0],
+            vec![1.0, 0.0],
+            vec![0.0, 1.0],
+            vec![0.0, 1.0],
+            vec![-1.0, 0.0],
+        ];
+        let anchors = [0, 1, 2, 3, 4];
+        let labels = detect_speakers(&embeddings, &anchors, 8);
+        assert_eq!(labels[0], labels[1]);
+        assert_eq!(labels[2], labels[3]);
+        assert_ne!(labels[0], labels[2]);
+        assert!(labels[4] == labels[0] || labels[4] == labels[2]);
+        assert_eq!(detect_speakers(&embeddings, &anchors[..2], 8), vec![0; 5]);
     }
 
     #[test]
     fn forced_cluster_uses_global_farthest_pair() {
-        let assignments = cluster_embeddings(
+        let assignments = cluster_fixed_count(
             &[
                 vec![1.0, 0.0],
                 vec![0.98, 0.02],
@@ -1010,8 +1002,6 @@ mod tests {
                 vec![0.03, 0.97],
             ],
             2,
-            true,
-            0,
         );
 
         assert_eq!(assignments[0], assignments[1]);

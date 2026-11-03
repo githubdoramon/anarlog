@@ -32,6 +32,9 @@ function frontmatterToStore(
       : undefined,
     name: String(frontmatter.name ?? ""),
     email: emailsToStore(frontmatter),
+    ...(typeof frontmatter.resolved_emails === "string" && {
+      resolved_emails: frontmatter.resolved_emails,
+    }),
     org_id: String(frontmatter.org_id ?? ""),
     job_title: String(frontmatter.job_title ?? ""),
     linkedin_username: String(frontmatter.linkedin_username ?? ""),
@@ -49,6 +52,7 @@ function storeToFrontmatter(
     created_at: store.created_at ?? "",
     name: store.name ?? "",
     emails: emailToFrontmatter(store.email),
+    ...(store.resolved_emails && { resolved_emails: store.resolved_emails }),
     org_id: store.org_id ?? "",
     job_title: store.job_title ?? "",
     linkedin_username: store.linkedin_username ?? "",

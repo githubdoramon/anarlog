@@ -134,6 +134,10 @@ fn extract_voice_embeddings_sync(
 
     let mut extractor = EmbeddingExtractor::new().map_err(|e| e.to_string())?;
     let mut observations = Vec::new();
+    let floors: Vec<_> = channel_samples
+        .iter()
+        .map(|audio| hypr_embedding::onnx::activity_floor(audio))
+        .collect();
 
     for window in windows {
         let channel_idx = if window.channel >= 0 {
@@ -151,8 +155,22 @@ fn extract_voice_embeddings_sync(
             continue;
         }
 
+        let audio = &samples[start..end];
+        let active = hypr_embedding::onnx::active_sample_count(audio, floors[channel_idx]);
+        if active < TARGET_SAMPLE_RATE as usize * 3 / 2
+            || (active as f32) < 0.45 * audio.len() as f32
+        {
+            tracing::debug!(
+                channel = channel_idx,
+                start_ms = window.start_ms,
+                active_samples = active,
+                samples = audio.len(),
+                "speaker_embedding_window_low_activity"
+            );
+            continue;
+        }
         let Some(embedding) = extractor
-            .compute_optional(&samples[start..end])
+            .compute_optional(audio)
             .map_err(|e| e.to_string())?
         else {
             continue;

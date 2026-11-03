@@ -655,12 +655,6 @@ function buildSpeakerAssignments(
       contact_id: null,
       source: "inferred_channel",
     });
-    byChannel.set("remote_party", {
-      human_id: uniqueOtherParticipant[0],
-      contact_id: null,
-      source: "inferred_channel",
-    });
-    completeChannels.add("remote_party");
   }
 
   for (const transcript of transcriptJson.transcripts) {

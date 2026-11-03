@@ -9,6 +9,21 @@ pub mod model;
 
 pub use model::{EMBEDDING_DIM, SAMPLE_RATE_HZ};
 
+pub fn activity_floor(channel: &[f32]) -> f32 {
+    (channel.iter().copied().map(f32::abs).fold(0.0, f32::max) * 0.02).clamp(0.0001, 0.01)
+}
+
+pub fn active_sample_count(audio: &[f32], floor: f32) -> usize {
+    // At 16 kHz, a 20 ms frame measures speech activity without counting silence between words.
+    audio
+        .chunks(320)
+        .filter(|frame| {
+            frame.iter().map(|x| x * x).sum::<f32>() > floor * floor * frame.len() as f32
+        })
+        .map(|frame| frame.len())
+        .sum()
+}
+
 #[derive(Debug, Clone)]
 pub struct EmbeddingConfig {
     pub scale_waveform_by_1_15: bool,
@@ -205,6 +220,15 @@ fn select_rows(features: &Array2<f32>, keep: &[bool]) -> Result<Option<Array2<f3
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn active_duration_excludes_silence_in_a_long_window() {
+        let mut samples = vec![0.0; 16000 * 6];
+        samples[16000..32000].fill(0.1);
+        let floor = super::activity_floor(&samples);
+        assert_eq!(super::active_sample_count(&samples, floor), 16000);
+        assert_eq!(super::active_sample_count(&[0.0; 320], floor), 0);
+    }
+
     use super::*;
     use approx::assert_abs_diff_eq;
     use serde::{Deserialize, Serialize};

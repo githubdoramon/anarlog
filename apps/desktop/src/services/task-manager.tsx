@@ -34,39 +34,73 @@ export function TaskManager() {
   const settingsStore = settings.UI.useStore(settings.STORE_ID);
   const notifiedEventsRef = useRef<NotifiedEventsMap>(new Map());
 
-  useSetTask(
-    CALENDAR_SYNC_TASK_ID,
-    async () => {
-      try {
-        await syncCalendarEvents(
-          store as main.Store,
-          queries as Queries<main.Schemas>,
-        );
-      } catch (error) {
-        console.error("[calendar-sync] Error running calendar sync:", error);
-      }
-    },
-    [store, queries, settingsStore],
-    undefined,
-    { maxDuration: CALENDAR_SYNC_MAX_DURATION_MS },
-  );
-
-  useScheduleTaskRun(CALENDAR_SYNC_TASK_ID, undefined, 0, {
-    repeatDelay: CALENDAR_SYNC_INTERVAL_MS,
-  });
-
   const scheduleCalendarSync = useScheduleTaskRunCallback(
     CALENDAR_SYNC_TASK_ID,
     undefined,
     0,
   );
 
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
+  const retryDelay = useRef(5000);
+
+  useSetTask(
+    CALENDAR_SYNC_TASK_ID,
+    async () => {
+      if (!store || !queries) return;
+      clearTimeout(retryTimer.current);
+      try {
+        await syncCalendarEvents(
+          store as main.Store,
+          queries as Queries<main.Schemas>,
+        );
+        retryDelay.current = 5000;
+      } catch (error) {
+        console.error("[calendar-sync] Error running calendar sync:", error);
+        if (retryDelay.current < CALENDAR_SYNC_INTERVAL_MS) {
+          console.info("[calendar-sync] retry scheduled", {
+            delayMs: retryDelay.current,
+          });
+          retryTimer.current = setTimeout(
+            () => scheduleCalendarSync(),
+            retryDelay.current,
+          );
+          retryDelay.current = Math.min(
+            retryDelay.current * 2,
+            CALENDAR_SYNC_INTERVAL_MS,
+          );
+        }
+      }
+    },
+    [store, queries, scheduleCalendarSync],
+    undefined,
+    { maxDuration: CALENDAR_SYNC_MAX_DURATION_MS },
+  );
+
   useEffect(() => {
+    scheduleCalendarSync();
+    const poll = setInterval(
+      () => scheduleCalendarSync(),
+      CALENDAR_SYNC_INTERVAL_MS,
+    );
+    const catchUp = (event: Event) => {
+      console.info("[calendar-sync] catch-up requested", {
+        trigger: event.type,
+      });
+      scheduleCalendarSync();
+    };
+    window.addEventListener("focus", catchUp);
+    window.addEventListener("online", catchUp);
     const unlisten = appleCalendarEvents.calendarChangedEvent.listen(() => {
       scheduleCalendarSync();
     });
 
     return () => {
+      clearInterval(poll);
+      clearTimeout(retryTimer.current);
+      window.removeEventListener("focus", catchUp);
+      window.removeEventListener("online", catchUp);
       unlisten.then((fn) => fn());
     };
   }, [scheduleCalendarSync]);

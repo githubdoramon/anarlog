@@ -117,7 +117,7 @@ export function SpeakerControls({ transcriptId }: { transcriptId: string }) {
   const canApplyCurrentTranscript = speakerStats.length > 0;
   const suggestedSpeakerCount = Math.max(
     1,
-    expectedCount ?? detectedSpeakerCount,
+    speakerStats.length || expectedCount || detectedSpeakerCount,
   );
 
   useEffect(() => {

@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   applyProviderSpeakerCount,
-  getBatchSpeakerBounds,
   getExpectedRemoteSpeakerCount,
   getProviderSpeakerStats,
 } from "./diarization";
@@ -88,22 +87,14 @@ function createParticipantStore(
   };
 }
 
-describe("getBatchSpeakerBounds", () => {
-  it("forces one speaker and caps multi-speaker calls", () => {
-    expect(getBatchSpeakerBounds(undefined)).toEqual(undefined);
-    expect(getBatchSpeakerBounds(1)).toEqual({ numSpeakers: 1 });
-    expect(getBatchSpeakerBounds(3)).toEqual({ maxSpeakers: 3 });
-  });
-});
-
 describe("getExpectedRemoteSpeakerCount", () => {
-  it("subtracts the local user from calendar rosters", () => {
+  it("keeps both invitees when neither is identified as self", () => {
     const store = createParticipantStore([
       { humanId: "calendar-self", source: "auto" },
       { humanId: "remote", source: "auto" },
     ]);
 
-    expect(getExpectedRemoteSpeakerCount(store, "session-1")).toBe(1);
+    expect(getExpectedRemoteSpeakerCount(store, "session-1")).toBe(2);
   });
 
   it("treats manual participants as remote people", () => {

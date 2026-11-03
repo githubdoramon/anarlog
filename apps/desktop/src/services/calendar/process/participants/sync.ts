@@ -7,6 +7,7 @@ import type {
   ParticipantsSyncOutput,
 } from "./types";
 
+import { buildHumansByEmailIndex } from "~/services/digital-brain/participant-emails";
 import { findSessionByTrackingId } from "~/session/utils";
 import { id } from "~/shared/utils";
 import type { Store } from "~/store/tinybase/store/main";
@@ -45,20 +46,6 @@ export function syncSessionParticipants(
   output.humansToCreate = Array.from(humansToCreateMap.values());
 
   return output;
-}
-
-function buildHumansByEmailIndex(store: Store): Map<string, string> {
-  const humansByEmail = new Map<string, string>();
-
-  store.forEachRow("humans", (humanId, _forEachCell) => {
-    const human = store.getRow("humans", humanId);
-    const email = human?.email;
-    if (email && typeof email === "string" && email.trim()) {
-      humansByEmail.set(email.toLowerCase(), humanId);
-    }
-  });
-
-  return humansByEmail;
 }
 
 function computeSessionParticipantChanges(

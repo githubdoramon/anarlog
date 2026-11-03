@@ -110,37 +110,11 @@ export function getExpectedRemoteSpeakerCount(
     return undefined;
   }
 
-  const hasCalendarRoster = participants.some(
-    (participant) => participant.source === "auto",
-  );
-  if (hasCalendarRoster && participants.length > 1) {
-    return participants.length - 1;
-  }
-
   const remoteParticipants = participants.filter(
     (participant) =>
       typeof selfHumanId !== "string" || participant.humanId !== selfHumanId,
   );
   return remoteParticipants.length > 0 ? remoteParticipants.length : undefined;
-}
-
-export function getBatchSpeakerBounds(
-  expectedRemoteSpeakerCount: number | undefined,
-):
-  | {
-      numSpeakers?: number;
-      maxSpeakers?: number;
-    }
-  | undefined {
-  if (!expectedRemoteSpeakerCount || expectedRemoteSpeakerCount < 1) {
-    return undefined;
-  }
-
-  if (expectedRemoteSpeakerCount === 1) {
-    return { numSpeakers: 1 };
-  }
-
-  return { maxSpeakers: expectedRemoteSpeakerCount };
 }
 
 export function applyProviderSpeakerCount(

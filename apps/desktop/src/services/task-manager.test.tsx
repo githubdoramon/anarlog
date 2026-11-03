@@ -96,21 +96,25 @@ describe("TaskManager", () => {
   });
 
   test("keeps calendar sync scheduled with a longer task timeout", () => {
-    render(<TaskManager />);
+    vi.useFakeTimers();
+    const { unmount } = render(<TaskManager />);
 
     expect(useSetTaskMock).toHaveBeenCalledWith(
       "calendarSync",
       expect.any(Function),
-      [{ store: true }, { queries: true }, { settingsStore: true }],
+      [{ store: true }, { queries: true }, scheduleCalendarSyncMock],
       undefined,
       { maxDuration: 5 * 60 * 1000 },
     );
-    expect(useScheduleTaskRunMock).toHaveBeenCalledWith(
-      "calendarSync",
-      undefined,
-      0,
-      { repeatDelay: 60 * 1000 },
-    );
+    expect(scheduleCalendarSyncMock).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(60000);
+    window.dispatchEvent(new Event("online"));
+    window.dispatchEvent(new Event("focus"));
+    expect(scheduleCalendarSyncMock).toHaveBeenCalledTimes(4);
+    unmount();
+    vi.advanceTimersByTime(60000);
+    expect(scheduleCalendarSyncMock).toHaveBeenCalledTimes(4);
+    vi.useRealTimers();
   });
 
   test("calendar sync task resolves after a failed sync run", async () => {

@@ -20,30 +20,75 @@ import type { Schemas, Store } from "~/store/tinybase/store/main";
 
 export const CALENDAR_SYNC_TASK_ID = "calendarSync";
 
-export async function syncCalendarEvents(
+const lastSuccess = new Map<string, string>();
+let activeRun: Promise<void> | undefined;
+
+export function syncCalendarEvents(
   store: Store,
   queries: Queries<Schemas>,
 ): Promise<void> {
-  await Promise.all([
-    new Promise((resolve) => setTimeout(resolve, 250)),
-    run(store, queries),
-  ]);
+  activeRun ??= run(store, queries).finally(() => {
+    activeRun = undefined;
+  });
+  return activeRun;
 }
 
 async function run(store: Store, queries: Queries<Schemas>) {
+  if (!store.getValue("user_id")) {
+    console.debug("[calendar-sync] waiting for user store");
+    return;
+  }
+  const runId = crypto.randomUUID();
   const providerConnections = await getProviderConnections();
-  await syncCalendars(store, providerConnections);
+  console.info("[calendar-sync] discovered connections", {
+    runId,
+    providers: providerConnections.map(({ provider, connection_ids }) => ({
+      provider,
+      count: connection_ids.length,
+    })),
+  });
+  const failures = await syncCalendars(store, providerConnections);
+  let failedCount = 0;
   for (const { provider, connection_ids } of providerConnections) {
     for (const connectionId of connection_ids) {
+      const key = `${provider}:${connectionId}`;
+      const started = Date.now();
+      const stage = failures.has(key) ? "calendar-list" : "events";
       try {
-        await runForConnection(store, queries, provider, connectionId);
-      } catch (error) {
-        console.error(
-          `[calendar-sync] Error syncing ${provider} (${connectionId}): ${error}`,
+        if (failures.has(key)) throw failures.get(key);
+        const counts = await runForConnection(
+          store,
+          queries,
+          provider,
+          connectionId,
         );
+        if (!counts) continue;
+        lastSuccess.set(key, new Date().toISOString());
+        console.info("[calendar-sync] connection synced", {
+          runId,
+          provider,
+          connectionId,
+          elapsedMs: Date.now() - started,
+          lastSuccess: lastSuccess.get(key),
+          ...counts,
+        });
+      } catch (error) {
+        failedCount++;
+        console.warn("[calendar-sync] connection failed", {
+          runId,
+          provider,
+          connectionId,
+          stage,
+          elapsedMs: Date.now() - started,
+          lastSuccess: lastSuccess.get(key) ?? null,
+          reason:
+            error instanceof CalendarFetchError ? error.cause : String(error),
+        });
       }
     }
   }
+  if (failedCount)
+    throw new Error(`${failedCount} calendar connection(s) failed`);
 }
 
 async function runForConnection(
@@ -57,22 +102,8 @@ async function runForConnection(
     return;
   }
 
-  let incoming;
-  let incomingParticipants;
-
-  try {
-    const result = await fetchIncomingEvents(ctx);
-    incoming = result.events;
-    incomingParticipants = result.participants;
-  } catch (error) {
-    if (error instanceof CalendarFetchError) {
-      console.error(
-        `[calendar-sync] Aborting ${provider} sync due to fetch error: ${error.message}`,
-      );
-      return;
-    }
-    throw error;
-  }
+  const { events: incoming, participants: incomingParticipants } =
+    await fetchIncomingEvents(ctx);
 
   const existing = fetchExistingEvents(ctx);
 
@@ -88,4 +119,11 @@ async function runForConnection(
     incomingParticipants,
   });
   executeForParticipantsSync(ctx, participantsOut);
+  return {
+    calendars: ctx.calendarIds.size,
+    received: incoming.length,
+    added: eventsOut.toAdd.length,
+    updated: eventsOut.toUpdate.length,
+    removed: eventsOut.toDelete.length,
+  };
 }

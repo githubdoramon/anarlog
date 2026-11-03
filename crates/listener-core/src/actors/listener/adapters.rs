@@ -485,12 +485,8 @@ fn build_listen_params(args: &ListenerArgs) -> owhisper_interface::ListenParams 
         redemption_time_ms.to_string(),
     )]);
 
-    if adapter_kind == AdapterKind::AssemblyAI
-        && let Some(expected_speakers) = args.expected_remote_speaker_count
-        && expected_speakers > 0
-    {
+    if adapter_kind == AdapterKind::AssemblyAI {
         custom_query.insert("speaker_labels".to_string(), "true".to_string());
-        custom_query.insert("max_speakers".to_string(), expected_speakers.to_string());
     }
 
     owhisper_interface::ListenParams {
@@ -709,39 +705,17 @@ mod tests {
     }
 
     #[test]
-    fn build_listen_params_uses_expected_remote_speaker_count() {
-        let mut args = listener_args("https://api.assemblyai.com", "u3-rt-pro");
-        args.expected_remote_speaker_count = Some(1);
-
-        let params = build_listen_params(&args);
-        let custom_query = params.custom_query.expect("custom query");
-
-        assert_eq!(
-            custom_query.get("speaker_labels").map(String::as_str),
-            Some("true")
-        );
-        assert_eq!(
-            custom_query.get("max_speakers").map(String::as_str),
-            Some("1")
-        );
-    }
-
-    #[test]
-    fn build_listen_params_adds_assemblyai_diarization_hints() {
-        let mut args = listener_args("https://api.assemblyai.com", "u3-rt-pro");
-        args.expected_remote_speaker_count = Some(2);
-
-        let params = build_listen_params(&args);
-        let custom_query = params.custom_query.expect("custom query");
-
-        assert_eq!(
-            custom_query.get("speaker_labels").map(String::as_str),
-            Some("true")
-        );
-        assert_eq!(
-            custom_query.get("max_speakers").map(String::as_str),
-            Some("2")
-        );
+    fn assemblyai_detects_speakers_independently_of_the_roster() {
+        for count in [None, Some(1), Some(2)] {
+            let mut args = listener_args("https://api.assemblyai.com", "u3-rt-pro");
+            args.expected_remote_speaker_count = count;
+            let query = build_listen_params(&args).custom_query.unwrap();
+            assert_eq!(
+                query.get("speaker_labels").map(String::as_str),
+                Some("true")
+            );
+            assert!(!query.contains_key("max_speakers"));
+        }
     }
 
     #[test]

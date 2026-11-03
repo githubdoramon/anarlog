@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use super::segment::{ChannelProfile, SegmentBuilderOptions};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
@@ -29,53 +27,24 @@ pub fn channel_assignments_for_participants(
         _ => return vec![],
     };
 
-    let remote_id = unique_other_participant(participant_human_ids, self_id);
-    let remote_id = match remote_id {
-        Some(id) => id,
-        None => return vec![],
-    };
+    if unique_other_participant(participant_human_ids, self_id).is_none() {
+        return vec![];
+    }
 
-    vec![
-        IdentityAssignment {
-            human_id: self_id.to_string(),
-            scope: IdentityScope::Channel {
-                channel: ChannelProfile::DirectMic,
-            },
+    vec![IdentityAssignment {
+        human_id: self_id.to_string(),
+        scope: IdentityScope::Channel {
+            channel: ChannelProfile::DirectMic,
         },
-        IdentityAssignment {
-            human_id: remote_id.to_string(),
-            scope: IdentityScope::Channel {
-                channel: ChannelProfile::RemoteParty,
-            },
-        },
-    ]
+    }]
 }
 
 pub fn segment_options_for_participants(
-    participant_human_ids: &[String],
-    self_human_id: Option<&str>,
+    _participant_human_ids: &[String],
+    _self_human_id: Option<&str>,
 ) -> SegmentBuilderOptions {
-    let mut unique_participants: HashSet<&str> = participant_human_ids
-        .iter()
-        .map(|s| s.as_str())
-        .filter(|human_id| !human_id.is_empty())
-        .collect();
-
-    if let Some(self_id) = self_human_id
-        && !self_id.is_empty()
-    {
-        unique_participants.insert(self_id);
-    }
-
-    let mut complete_channels = vec![ChannelProfile::DirectMic];
-    if unique_participants.len() == 2 {
-        complete_channels.push(ChannelProfile::RemoteParty);
-    }
-
-    SegmentBuilderOptions {
-        complete_channels: Some(complete_channels),
-        ..Default::default()
-    }
+    // A calendar invitation cannot establish that a remote channel contains one voice.
+    SegmentBuilderOptions::default()
 }
 
 fn unique_other_participant<'a>(

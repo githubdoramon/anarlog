@@ -6,6 +6,8 @@ import type {
   MappingSessionParticipantStorage,
 } from "@hypr/store";
 
+import { buildHumansByEmailIndex, splitEmails } from "./participant-emails";
+
 import { getServerUrl } from "~/services/meeting-transcript-upload/queue";
 import { getSessionEventById } from "~/session/utils";
 import { DEFAULT_USER_ID, id } from "~/shared/utils";
@@ -176,7 +178,7 @@ function collectSessionParticipantCandidates(
     }
 
     const human = store.getRow("humans", mapping.human_id);
-    add(human?.name, human?.email);
+    for (const email of splitEmails(human?.email)) add(human?.name, email);
   });
 
   add(null, currentUserEmail);
@@ -331,9 +333,15 @@ function applyParticipantInfo(
         info.isCurrentUser ||
         (!!currentUserEmailNormalized &&
           info.emails.includes(currentUserEmailNormalized));
+      const manualAlias = existingMappings.find(
+        (mapping) =>
+          mapping.source === "manual" &&
+          mapping.emails.some((email) => info.emails.includes(email)),
+      );
       const humanId = isCurrentUser
         ? userId
-        : findOrCreateHuman(store, humansByEmail, info, userId);
+        : (manualAlias?.humanId ??
+          findOrCreateHuman(store, humansByEmail, info, userId));
 
       if (isCurrentUser) {
         upsertCurrentUserHuman(store, userId, info, currentUserEmail);
@@ -341,6 +349,12 @@ function applyParticipantInfo(
         for (const email of info.emails) {
           humansByEmail.set(email, userId);
         }
+      }
+
+      if (info.contactId) {
+        store.setPartialRow("humans", humanId, {
+          resolved_emails: info.emails.join(","),
+        });
       }
 
       if (!mappedHumanIds.has(humanId)) {
@@ -353,7 +367,7 @@ function applyParticipantInfo(
             user_id: userId,
             session_id: sessionId,
             human_id: humanId,
-            source: "auto",
+            source: manualAlias ? "manual" : "auto",
           } satisfies MappingSessionParticipantStorage);
           mappedHumanIds.add(humanId);
         }
@@ -361,9 +375,9 @@ function applyParticipantInfo(
 
       for (const mapping of existingMappings) {
         if (
-          mapping.source === "auto" &&
+          (mapping.source === "auto" || mapping.source === "manual") &&
           mapping.humanId !== humanId &&
-          info.emails.includes(mapping.email)
+          mapping.emails.some((email) => info.emails.includes(email))
         ) {
           store.delRow("mapping_session_participant", mapping.id);
           mappedHumanIds.delete(mapping.humanId);
@@ -410,22 +424,6 @@ function seedCurrentUserSpeakerAssignment(
       { contactId },
     );
   });
-}
-
-function buildHumansByEmailIndex(
-  store: ParticipantEnrichmentStore,
-): Map<string, string> {
-  const humansByEmail = new Map<string, string>();
-
-  store.forEachRow("humans", (humanId, _forEachCell) => {
-    const human = store.getRow("humans", humanId);
-    const email = normalizeEmail(human?.email);
-    if (email) {
-      humansByEmail.set(email, humanId);
-    }
-  });
-
-  return humansByEmail;
 }
 
 function findOrCreateHuman(
@@ -503,7 +501,7 @@ function getSessionMappings(
   const mappings: Array<{
     id: string;
     humanId: string;
-    email: string;
+    emails: string[];
     source?: string;
   }> = [];
 
@@ -514,11 +512,11 @@ function getSessionMappings(
     }
 
     const human = store.getRow("humans", mapping.human_id);
-    const email = normalizeEmail(human?.email);
+    const emails = splitEmails(human?.email);
     mappings.push({
       id: mappingId,
       humanId: mapping.human_id,
-      email,
+      emails,
       source: typeof mapping.source === "string" ? mapping.source : undefined,
     });
   });

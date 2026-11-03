@@ -317,7 +317,7 @@ mod tests {
         assert_eq!(segments.len(), 2);
         assert_eq!(segments[0].speaker_label, "Alice");
         assert_eq!(segments[0].text, "hello");
-        assert_eq!(segments[1].speaker_label, "Bob");
+        assert!(segments[1].key.speaker_human_id.is_none());
         assert_eq!(segments[1].text, "world");
     }
 

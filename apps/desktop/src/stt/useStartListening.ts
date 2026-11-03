@@ -34,7 +34,6 @@ import {
 } from "~/stt/capabilities";
 import {
   collectSessionParticipantHumanIds,
-  getBatchSpeakerBounds,
   getExpectedRemoteSpeakerCount,
 } from "~/stt/diarization";
 import { applyLiveTranscriptDelta } from "~/stt/utils";
@@ -215,10 +214,6 @@ export function useStartListening(sessionId: string) {
       store,
       sessionId,
     );
-    const batchSpeakerBounds = getBatchSpeakerBounds(
-      expectedRemoteSpeakerCount,
-    );
-
     const onStopped: OnStoppedCallback = async (_sessionId, details) => {
       const audioPath = await resolveStoppedAudioPath(
         _sessionId,
@@ -258,8 +253,6 @@ export function useStartListening(sessionId: string) {
             model: captureConn?.model,
             baseUrl: captureConn?.baseUrl,
             apiKey: captureConn?.apiKey,
-            numSpeakers: batchSpeakerBounds?.numSpeakers,
-            maxSpeakers: batchSpeakerBounds?.maxSpeakers,
           });
         } catch (error) {
           if (isStoppedTranscriptionError(error)) {

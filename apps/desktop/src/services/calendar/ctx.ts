@@ -10,6 +10,7 @@ import type {
 import {
   GOOGLE_LOCAL_CONNECTION_ID,
   hasGoogleCalendarConnection,
+  listGoogleLocalCalendars,
 } from "~/calendar/google-local";
 import {
   findCalendarByTrackingId,
@@ -91,7 +92,9 @@ export async function getProviderConnections(): Promise<
   ProviderConnectionIds[]
 > {
   const result = await calendarCommands.listConnectionIds();
-  const connections = result.status === "error" ? [] : [...result.data];
+  if (result.status === "error")
+    throw new Error(`Connection discovery failed: ${result.error}`);
+  const connections = [...result.data];
 
   if (await hasGoogleCalendarConnection()) {
     const google = connections.find((item) => item.provider === "google");
@@ -113,9 +116,10 @@ export async function getProviderConnections(): Promise<
 export async function syncCalendars(
   store: Store,
   providerConnections: ProviderConnectionIds[],
-): Promise<void> {
+) {
+  const failures = new Map<string, unknown>();
   const userId = store.getValue("user_id");
-  if (!userId) return;
+  if (!userId) return failures;
 
   for (const { provider, connection_ids } of providerConnections) {
     const perConnection: {
@@ -124,12 +128,36 @@ export async function syncCalendars(
     }[] = [];
 
     for (const connectionId of connection_ids) {
-      const result = await calendarCommands.listCalendars(
-        provider,
-        connectionId,
-      );
-      if (result.status === "error") continue;
-      perConnection.push({ connectionId, calendars: result.data });
+      try {
+        if (
+          provider === "google" &&
+          connectionId === GOOGLE_LOCAL_CONNECTION_ID
+        ) {
+          const items = await listGoogleLocalCalendars();
+          perConnection.push({
+            connectionId,
+            calendars: items.map((item) => ({
+              provider,
+              id: item.id,
+              title: item.summaryOverride ?? item.summary ?? "Untitled",
+              source: item.primary ? item.id : "Google",
+              color: item.backgroundColor ?? "#4285f4",
+              is_primary: item.primary ?? false,
+              can_edit: null,
+              raw: "",
+            })),
+          });
+        } else {
+          const result = await calendarCommands.listCalendars(
+            provider,
+            connectionId,
+          );
+          if (result.status === "error") throw new Error(result.error);
+          perConnection.push({ connectionId, calendars: result.data });
+        }
+      } catch (error) {
+        failures.set(`${provider}:${connectionId}`, error);
+      }
     }
 
     const requestedConnectionIds = new Set(connection_ids);
@@ -199,7 +227,10 @@ export async function syncCalendars(
             created_at: existing?.created_at || new Date().toISOString(),
             tracking_id_calendar: cal.id,
             name: cal.title,
-            enabled: existing?.enabled ?? false,
+            enabled:
+              existing?.enabled ??
+              (connectionId === GOOGLE_LOCAL_CONNECTION_ID &&
+                cal.is_primary === true),
             provider,
             source: cal.source ?? undefined,
             color: cal.color ?? "#888",
@@ -209,6 +240,7 @@ export async function syncCalendars(
       }
     });
   }
+  return failures;
 }
 
 // ---
