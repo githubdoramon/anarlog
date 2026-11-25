@@ -22,7 +22,14 @@ pub(super) fn diarize_local_batch_output(
     mut output: BatchRunOutput,
     audio_path: &str,
     params: &ListenParams,
+    report_activity: &impl Fn() -> bool,
 ) -> BatchRunOutput {
+    if !report_activity() {
+        return output;
+    }
+    let started_at = std::time::Instant::now();
+    tracing::info!("local_diarization_started");
+
     let channel_samples = match load_channel_samples(audio_path) {
         Ok(samples) => samples,
         Err(error) => {
@@ -41,11 +48,21 @@ pub(super) fn diarize_local_batch_output(
         };
 
         for alternative in &mut channel.alternatives {
+            if !report_activity() {
+                return output;
+            }
             let words = std::mem::take(&mut alternative.words);
-            alternative.words = diarize_words_for_channel(words, samples, params, channel_idx);
+            alternative.words =
+                diarize_words_for_channel(words, samples, params, channel_idx, report_activity);
         }
     }
 
+    if report_activity() {
+        tracing::info!(
+            elapsed_ms = started_at.elapsed().as_millis(),
+            "local_diarization_completed"
+        );
+    }
     output
 }
 
@@ -61,6 +78,7 @@ fn diarize_words_for_channel(
     samples: &[f32],
     params: &ListenParams,
     channel_idx: usize,
+    report_activity: &impl Fn() -> bool,
 ) -> Vec<batch::Word> {
     if words.len() < 2 || samples.is_empty() {
         return words;
@@ -89,8 +107,10 @@ fn diarize_words_for_channel(
         target_speakers,
         force_speaker_count,
         channel_idx,
+        report_activity,
     ) {
-        Ok(assignments) => assignments,
+        Ok(Some(assignments)) => assignments,
+        Ok(None) => return words,
         Err(error) => {
             tracing::warn!(error = %error, "local_diarization_failed");
             return words;
@@ -213,7 +233,8 @@ fn compute_turn_speakers(
     target_speakers: usize,
     force_speaker_count: bool,
     channel_idx: usize,
-) -> Result<Vec<usize>, hypr_embedding::Error> {
+    report_activity: &impl Fn() -> bool,
+) -> Result<Option<Vec<usize>>, hypr_embedding::Error> {
     let mut extractor = EmbeddingExtractor::new()?;
     let mut embeddings = Vec::with_capacity(turns.len());
     let mut anchors = Vec::new();
@@ -221,6 +242,9 @@ fn compute_turn_speakers(
     let floor = hypr_embedding::onnx::activity_floor(samples);
 
     for (idx, turn) in turns.iter().enumerate() {
+        if !report_activity() {
+            return Ok(None);
+        }
         let start = seconds_to_sample(turn.start, samples.len());
         let end = seconds_to_sample(turn.end, samples.len());
         debug_turn_window(channel_idx, idx, turn, start, end, samples.len());
@@ -244,6 +268,9 @@ fn compute_turn_speakers(
         }
         embeddings.push(vector.map(|v| normalize(&v)).unwrap_or_default());
     }
+    if !report_activity() {
+        return Ok(None);
+    }
     let assignments = if force_speaker_count {
         cluster_fixed_count(&embeddings, target_speakers)
     } else {
@@ -254,7 +281,7 @@ fn compute_turn_speakers(
     };
     debug_assignments(channel_idx, turns, &assignments);
 
-    Ok(assignments)
+    Ok(Some(assignments))
 }
 
 fn detect_speakers(embeddings: &[Vec<f32>], anchors: &[usize], limit: usize) -> Vec<usize> {
@@ -1210,6 +1237,7 @@ mod tests {
             },
         };
 
+        let activity_count = std::cell::Cell::new(0);
         let output = diarize_local_batch_output(
             output,
             audio.path().to_str().unwrap(),
@@ -1217,9 +1245,14 @@ mod tests {
                 num_speakers: Some(2),
                 ..Default::default()
             },
+            &|| {
+                activity_count.set(activity_count.get() + 1);
+                true
+            },
         );
         let words = &output.response.results.channels[0].alternatives[0].words;
 
+        assert!(activity_count.get() >= 3 + words.len());
         assert_eq!(words[0].speaker, words[2].speaker);
         assert_ne!(words[0].speaker, words[1].speaker);
         assert!(words.iter().all(|word| word.speaker.is_some()));

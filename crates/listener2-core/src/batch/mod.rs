@@ -178,18 +178,18 @@ async fn run_batch_inner(
         BatchProvider::Am => {
             let adapter_kind = resolve_batch_adapter_kind(&params, &listen_params);
             if supports_progressive_batch(adapter_kind, listen_params.model.as_deref()) {
-                run_progressive_batch_session(runtime, params, listen_params).await
+                run_progressive_batch_session(runtime.clone(), params, listen_params).await
             } else {
                 run_direct_batch_for_adapter_kind(adapter_kind, params, listen_params).await
             }
         }
         BatchProvider::WhisperLocal | BatchProvider::Cactus => {
-            run_progressive_batch_session(runtime, params, listen_params).await
+            run_progressive_batch_session(runtime.clone(), params, listen_params).await
         }
-        BatchProvider::Soniqo => run_soniqo_batch(runtime, params, listen_params).await,
+        BatchProvider::Soniqo => run_soniqo_batch(runtime.clone(), params, listen_params).await,
         BatchProvider::OpenAI => {
             if OpenAIAdapter::supports_progressive_batch_model(listen_params.model.as_deref()) {
-                run_progressive_batch_session(runtime, params, listen_params).await
+                run_progressive_batch_session(runtime.clone(), params, listen_params).await
             } else {
                 run_direct_batch_for_adapter_kind(AdapterKind::OpenAI, params, listen_params).await
             }
@@ -210,7 +210,20 @@ async fn run_batch_inner(
         return result;
     }
 
-    result.map(|output| diarize_local_batch_output(output, &file_path, &diarization_params))
+    let output = result?;
+    let span = session_span(&output.session_id);
+    tokio::task::spawn_blocking(move || {
+        span.in_scope(|| {
+            diarize_local_batch_output(output, &file_path, &diarization_params, &|| {
+                runtime.report_activity()
+            })
+        })
+    })
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "local_diarization_task_join_failed");
+        crate::Error::BatchError("Could not finish identifying speakers.".to_string())
+    })
 }
 
 fn resolve_batch_adapter_kind(

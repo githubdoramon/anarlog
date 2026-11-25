@@ -7,6 +7,9 @@ use std::{
 };
 
 #[cfg(target_os = "macos")]
+const SONIQO_MACOS_DEPLOYMENT_TARGET: &str = "15.0";
+
+#[cfg(target_os = "macos")]
 fn swift_runtime_rpaths() -> Vec<String> {
     let mut paths = BTreeSet::from([PathBuf::from("/usr/lib/swift")]);
 
@@ -72,6 +75,8 @@ fn build_mlx_metallib() {
         let status = Command::new(&script)
             .arg(&profile)
             .env("BUILD_DIR", &swift_build_dir)
+            // MLX fence kernels use Metal 3.2, which requires macOS 15.
+            .env("MACOSX_DEPLOYMENT_TARGET", SONIQO_MACOS_DEPLOYMENT_TARGET)
             .status()
             .expect("failed to run MLX metallib build script");
 
@@ -219,7 +224,7 @@ fn main() {
             return;
         }
 
-        swift_rs::SwiftLinker::new("15.0")
+        swift_rs::SwiftLinker::new(SONIQO_MACOS_DEPLOYMENT_TARGET)
             .with_package("soniqo-swift", "./swift-lib/")
             .link();
         build_mlx_metallib();

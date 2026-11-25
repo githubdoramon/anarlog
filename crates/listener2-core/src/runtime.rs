@@ -20,6 +20,11 @@ pub struct SoniqoTranscriptionRequest {
 pub trait BatchRuntime: Send + Sync + 'static {
     fn emit(&self, event: BatchEvent);
 
+    /// Record local processing progress and return false when the batch has been cancelled.
+    fn report_activity(&self) -> bool {
+        true
+    }
+
     fn transcribe_soniqo(
         &self,
         request: SoniqoTranscriptionRequest,

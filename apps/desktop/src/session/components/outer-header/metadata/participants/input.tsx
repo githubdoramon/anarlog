@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { ParticipantChip } from "./chip";
+import { ParticipantChip, useRemoveParticipant } from "./chip";
 import { ParticipantDropdown } from "./dropdown";
 
 import { useAutoCloser } from "~/shared/hooks/useAutoCloser";
@@ -202,6 +202,7 @@ function useDropdownOptions(
 function useParticipantMutations(sessionId: string, mappingIds: string[]) {
   const store = main.UI.useStore(main.STORE_ID);
   const userId = main.UI.useValue("user_id", main.STORE_ID);
+  const removeParticipant = useRemoveParticipant();
 
   const createHuman = useCreateHuman(userId || "");
   const linkHumanToSession = useLinkHumanToSession(userId || "", sessionId);
@@ -223,11 +224,16 @@ function useParticipantMutations(sessionId: string, mappingIds: string[]) {
   );
 
   const deleteLastParticipant = useCallback(() => {
-    if (mappingIds.length > 0 && store) {
-      const lastMappingId = mappingIds[mappingIds.length - 1];
-      store.delRow("mapping_session_participant", lastMappingId);
+    const visibleMappingIds = mappingIds.filter(
+      (id) =>
+        store?.getCell("mapping_session_participant", id, "source") !==
+        "excluded",
+    );
+    const lastMappingId = visibleMappingIds[visibleMappingIds.length - 1];
+    if (lastMappingId) {
+      removeParticipant(lastMappingId);
     }
-  }, [mappingIds, store]);
+  }, [mappingIds, removeParticipant, store]);
 
   return { addParticipant, deleteLastParticipant };
 }

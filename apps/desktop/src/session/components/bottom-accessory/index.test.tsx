@@ -37,6 +37,7 @@ vi.mock("./post-session", () => ({
 vi.mock("~/stt/contexts", () => ({
   useListener: (
     selector: (state: {
+      batch: Record<string, { error: string }>;
       live: {
         requestedLiveTranscription: boolean | null;
         liveTranscriptionActive: boolean | null;
@@ -44,6 +45,7 @@ vi.mock("~/stt/contexts", () => ({
     }) => unknown,
   ) =>
     selector({
+      batch: {},
       live: {
         requestedLiveTranscription: true,
         liveTranscriptionActive: true,

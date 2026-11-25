@@ -32,12 +32,14 @@ export function PostSessionAccessory({
   sessionId,
   hasAudio,
   hasTranscript,
+  batchError,
   isTranscriptExpanded,
   fillHeight = false,
 }: {
   sessionId: string;
   hasAudio: boolean;
   hasTranscript: boolean;
+  batchError?: string | null;
   isTranscriptExpanded: boolean;
   fillHeight?: boolean;
 }) {
@@ -49,7 +51,7 @@ export function PostSessionAccessory({
     <AudioPlayer.Timeline />
   ) : null;
 
-  if (!isTranscriptExpanded && !timeline) {
+  if (!isTranscriptExpanded && !timeline && !batchError) {
     return null;
   }
 
@@ -80,6 +82,11 @@ export function PostSessionAccessory({
           isExpanded={isTranscriptExpanded}
           fillHeight={fillHeight}
         />
+      ) : null}
+      {batchError && !isBatching ? (
+        <p role="alert" className="shrink-0 px-3 py-1.5 text-xs text-red-700">
+          Transcription failed. {batchError}
+        </p>
       ) : null}
       {timeline}
     </div>
@@ -497,12 +504,9 @@ function TranscriptEmptyPanel({
   isExpanded: boolean;
   fillHeight: boolean;
 }) {
-  const screen = useTranscriptScreen({ sessionId });
   const { uploadAudio } = useUploadFile(sessionId);
   const regenerate = useRegenerateTranscript(sessionId);
   const [remoteSpeakerCount, setRemoteSpeakerCount] = useState(2);
-
-  const error = screen.kind === "empty" ? screen.error : null;
 
   if (!isExpanded) {
     return null;
@@ -511,11 +515,7 @@ function TranscriptEmptyPanel({
   return (
     <TranscriptCard fillHeight={fillHeight}>
       <div className="flex min-h-0 flex-1 items-center justify-between px-4 py-3">
-        {error ? (
-          <span className="text-xs text-red-500">{error}</span>
-        ) : (
-          <span className="text-xs text-neutral-400">No transcript yet</span>
-        )}
+        <span className="text-xs text-neutral-400">No transcript yet</span>
 
         <div className="flex items-center gap-1.5">
           {hasAudio && (

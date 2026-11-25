@@ -364,7 +364,7 @@ function isSameUserSpeakerAssignment(
   );
 }
 
-function parseSpeakerAssignmentValue(hint: SpeakerHintWithId): {
+export function parseSpeakerAssignmentValue(hint: SpeakerHintWithId): {
   humanId: string | null;
   contactId: string | null;
   channel: number | null;

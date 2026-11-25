@@ -61,7 +61,7 @@ export function useTranscriptScreen({
   const captureMode = getLiveCaptureUiMode(live);
   const isRecordOnlyMode = sessionMode === "active" && captureMode !== "live";
   const hasVisibleTranscriptState =
-    hasTranscriptWords || liveSegments.length > 0 || !!batchError;
+    hasTranscriptWords || liveSegments.length > 0;
 
   if (sessionMode === "running_batch") {
     return {

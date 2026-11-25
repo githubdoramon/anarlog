@@ -1,9 +1,13 @@
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
+import type { Store as TinyBaseStore } from "tinybase/with-schemas";
 
 import { commands as fsSyncCommands } from "@hypr/plugin-fs-sync";
 import { commands as transcriptionCommands } from "@hypr/plugin-transcription";
-import type { SpeakerHintStorage } from "@hypr/store";
+import type { Schemas, SpeakerHintStorage } from "@hypr/store";
 
+import { ensureVoiceMatchedParticipant, readSavedVoiceMatches } from "./roster";
+
+import { buildHumansByEmailIndex } from "~/services/digital-brain/participant-emails";
 import type { DigitalBrainSpeakerIdentity } from "~/services/meeting-transcript-upload";
 import { getServerUrl } from "~/services/meeting-transcript-upload";
 import {
@@ -12,8 +16,10 @@ import {
 } from "~/services/meeting-transcript-upload/payload";
 import { id } from "~/shared/utils";
 
+type Store = TinyBaseStore<Schemas>;
+
 type WorkerDeps = {
-  store: DigitalBrainPayloadStore;
+  store: Store;
   getAuthHeaders: () =>
     | { Authorization: string }
     | null
@@ -266,12 +272,14 @@ export class SpeakerIdentificationService {
       return match;
     }
 
-    applyAutoAssignments(
-      this.deps.store,
-      sessionId,
-      payload.speaker_identities,
-      match.assignments ?? [],
-    );
+    this.deps.store.transaction(() => {
+      applyAutoAssignments(
+        this.deps.store,
+        sessionId,
+        payload.speaker_identities,
+        match.assignments ?? [],
+      );
+    });
     return match;
   }
 
@@ -920,14 +928,39 @@ function serializeLogError(error: unknown) {
 }
 
 function applyAutoAssignments(
-  store: DigitalBrainPayloadStore,
+  store: Store,
   sessionId: string,
   speakerIdentities: DigitalBrainSpeakerIdentity[],
   assignments: NonNullable<SpeakerMatchResponse["assignments"]>,
 ) {
+  if (
+    !assignments.some(
+      ({ action, candidate }) => action === "auto_label" && candidate,
+    )
+  ) {
+    return;
+  }
   const speakerById = new Map(
     speakerIdentities.map((speaker) => [speaker.id, speaker]),
   );
+  const humansByEmail = buildHumansByEmailIndex(store);
+  const humansByContactId = new Map<string, string>();
+  for (const transcriptId of store.getRowIds("transcripts")) {
+    if (
+      store.getCell("transcripts", transcriptId, "session_id") !== sessionId
+    ) {
+      continue;
+    }
+    for (const { humanId, contactId } of readSavedVoiceMatches(
+      store,
+      transcriptId,
+    )) {
+      if (contactId) {
+        humansByContactId.set(contactId, humanId);
+      }
+    }
+  }
+
   for (const assignment of assignments) {
     if (assignment.action !== "auto_label" || !assignment.candidate) {
       console.info("[speaker-id] auto assignment skipped", {
@@ -947,21 +980,27 @@ function applyAutoAssignments(
       });
       continue;
     }
-    const humanId = findOrCreateHuman(store, assignment.candidate);
-    if (!humanId) {
-      console.info("[speaker-id] auto assignment skipped no local human", {
-        sessionId,
-        speakerId: assignment.speaker_id,
-        contactId: assignment.candidate.contact_id,
-      });
-      continue;
-    }
+    const candidate = assignment.candidate;
     applyVoiceAutoAssignmentHint(
       store,
       sessionId,
       speaker,
-      humanId,
-      assignment.candidate.contact_id,
+      candidate.contact_id,
+      () => {
+        const email = candidate.email?.trim().toLowerCase();
+        const contactId = candidate.contact_id.trim();
+        const humanId =
+          (email && humansByEmail.get(email)) ||
+          humansByContactId.get(contactId) ||
+          createHuman(store, candidate);
+        if (email) {
+          humansByEmail.set(email, humanId);
+        }
+        if (contactId) {
+          humansByContactId.set(contactId, humanId);
+        }
+        return humanId;
+      },
     );
   }
 }
@@ -970,43 +1009,15 @@ function truncateLog(value: string, max = 500) {
   return value.length > max ? `${value.slice(0, max)}...` : value;
 }
 
-function findOrCreateHuman(
-  store: DigitalBrainPayloadStore,
+function createHuman(
+  store: Store,
   candidate: NonNullable<
     NonNullable<SpeakerMatchResponse["assignments"]>[number]["candidate"]
   >,
 ) {
-  const email = candidate.email?.trim().toLowerCase();
-  let found: string | null = null;
-  if (email) {
-    store.forEachRow("humans", (humanId) => {
-      const human = store.getRow("humans", humanId);
-      if (
-        typeof human?.email === "string" &&
-        human.email.toLowerCase() === email
-      ) {
-        found = humanId;
-      }
-    });
-  }
-  if (found) {
-    return found;
-  }
-
-  const setter = store as DigitalBrainPayloadStore & {
-    setRow?: (
-      tableId: "humans",
-      rowId: string,
-      row: Record<string, unknown>,
-    ) => void;
-  };
-  if (!setter.setRow) {
-    return null;
-  }
-
   const humanId = id();
-  setter.setRow("humans", humanId, {
-    user_id: String(store.getValue("user_id") ?? ""),
+  store.setRow("humans", humanId, {
+    user_id: store.getValue("user_id") ?? "",
     name: candidate.name || candidate.email || candidate.contact_id,
     email: candidate.email ?? "",
     org_id: "",
@@ -1019,18 +1030,17 @@ function findOrCreateHuman(
 }
 
 function applyVoiceAutoAssignmentHint(
-  store: DigitalBrainPayloadStore,
+  store: Store,
   sessionId: string,
   speaker: DigitalBrainSpeakerIdentity,
-  humanId: string,
-  contactId: string | null,
+  contactId: string,
+  resolveHumanId: () => string,
 ) {
   const anchor = findAnchorWord(store, sessionId, speaker);
   if (!anchor) {
     console.info("[speaker-id] voice auto assignment skipped no anchor", {
       sessionId,
       speakerId: speaker.id,
-      humanId,
       contactId,
       channel: speaker.speaker.channel,
       speakerIndex: speaker.speaker.speaker_index ?? null,
@@ -1048,11 +1058,15 @@ function applyVoiceAutoAssignmentHint(
       transcriptId,
       wordId,
       speakerId: speaker.id,
-      humanId,
       contactId,
       channel: nextScope.channel,
       speakerIndex: nextScope.speakerIndex,
     });
+    return;
+  }
+
+  const humanId = resolveHumanId();
+  if (!ensureVoiceMatchedParticipant(store, sessionId, humanId)) {
     return;
   }
 
@@ -1074,7 +1088,12 @@ function applyVoiceAutoAssignmentHint(
       speaker_index: nextScope.speakerIndex,
     }),
   });
-  updateTranscriptHints(store, transcriptId, nextHints);
+  store.setCell(
+    "transcripts",
+    transcriptId,
+    "speaker_hints",
+    JSON.stringify(nextHints),
+  );
   console.info("[speaker-id] voice auto assignment applied", {
     sessionId,
     transcriptId,
@@ -1188,27 +1207,6 @@ function providerSpeakerIndexForWord(
   return value && typeof value === "object"
     ? numberOrNull((value as { speaker_index?: unknown }).speaker_index)
     : null;
-}
-
-function updateTranscriptHints(
-  store: DigitalBrainPayloadStore,
-  transcriptId: string,
-  hints: StoredSpeakerHint[],
-) {
-  const setter = store as DigitalBrainPayloadStore & {
-    setCell?: (
-      tableId: "transcripts",
-      rowId: string,
-      cellId: "speaker_hints",
-      value: string,
-    ) => void;
-  };
-  setter.setCell?.(
-    "transcripts",
-    transcriptId,
-    "speaker_hints",
-    JSON.stringify(hints),
-  );
 }
 
 function parseJsonArray<T>(value: unknown): T[] {

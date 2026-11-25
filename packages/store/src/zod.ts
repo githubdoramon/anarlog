@@ -121,7 +121,12 @@ export const transcriptSchema = z.object({
   memo_md: z.preprocess((val) => val ?? "", z.string()),
 });
 
-export const participantSourceSchema = z.enum(["manual", "auto", "excluded"]);
+export const participantSourceSchema = z.enum([
+  "manual",
+  "auto",
+  "excluded",
+  "voice_match",
+]);
 export type ParticipantSource = z.infer<typeof participantSourceSchema>;
 
 export const mappingSessionParticipantSchema = z.object({

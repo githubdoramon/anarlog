@@ -36,6 +36,9 @@ export function useSessionBottomAccessory({
   const isInactive = sessionMode === "inactive" || isBatching;
   const hasAudio = Boolean(audioUrl) && isInactive;
   const live = useListener((state) => state.live);
+  const batchError = useListener(
+    (state) => state.batch[sessionId]?.error ?? null,
+  );
   const { chat } = useShell();
   const liveCaptureMode = getLiveCaptureUiMode(live);
   const canExpandLiveTranscript = isLive && liveCaptureMode === "live";
@@ -58,7 +61,7 @@ export function useSessionBottomAccessory({
   }, [isLive, canExpandLiveTranscript, isExpanded]);
 
   const showPostSession =
-    isInactive && (isBatching || hasAudio || hasTranscript);
+    isInactive && (isBatching || hasAudio || hasTranscript || !!batchError);
 
   useHotkeys(
     "esc",
@@ -114,13 +117,15 @@ export function useSessionBottomAccessory({
   }
 
   if (showPostSession) {
-    const hasAccessoryContent = isExpanded || isBatching || hasAudio;
+    const hasAccessoryContent =
+      isExpanded || isBatching || hasAudio || !!batchError;
     return {
       bottomAccessory: hasAccessoryContent ? (
         <PostSessionAccessory
           sessionId={sessionId}
           hasAudio={hasAudio}
           hasTranscript={hasTranscript}
+          batchError={batchError}
           isTranscriptExpanded={isExpanded}
           fillHeight={isExpanded}
         />

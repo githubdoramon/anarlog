@@ -253,13 +253,21 @@ impl core::BatchRuntime for TauriBatchRuntime {
             event,
             core::BatchEvent::BatchResponseStreamed { .. } | core::BatchEvent::BatchResponse { .. }
         ) {
-            let _ = self.control.last_activity_tx.send(Instant::now());
+            self.report_activity();
         }
 
         if let core::BatchEvent::BatchCompleted { .. } = event {
             return;
         }
         let _ = TranscriptionEvent::from(event).emit(&self.app);
+    }
+
+    fn report_activity(&self) -> bool {
+        if self.control.cancellation_token.is_cancelled() {
+            return false;
+        }
+        self.control.last_activity_tx.send_replace(Instant::now());
+        true
     }
 
     fn align_soniqo(
@@ -513,17 +521,32 @@ fn spawn_idle_timeout_monitor(
 
     tokio::spawn(async move {
         loop {
-            let deadline = *activity_rx.borrow() + BATCH_IDLE_TIMEOUT;
+            let deadline = *activity_rx.borrow_and_update() + BATCH_IDLE_TIMEOUT;
             let sleep = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline));
             tokio::pin!(sleep);
 
             tokio::select! {
+                biased;
                 _ = control.cancellation_token.cancelled() => return,
+                changed = activity_rx.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                }
                 _ = &mut sleep => {
+                    let idle = activity_rx.borrow().elapsed();
+                    if idle < BATCH_IDLE_TIMEOUT {
+                        continue;
+                    }
                     if !mark_terminal_state(&control, BatchTerminalState::TimedOut) {
                         return;
                     }
 
+                    tracing::warn!(
+                        hyprnote.session.id = %session_id,
+                        idle_seconds = idle.as_secs(),
+                        "batch_transcription_idle_timeout"
+                    );
                     remove_batch_session(&registry, &session_id, &control);
                     let _ = TranscriptionEvent::Failed {
                         session_id: session_id.clone(),
@@ -533,11 +556,6 @@ fn spawn_idle_timeout_monitor(
                     .emit(&app);
                     abort_handle.abort();
                     return;
-                }
-                changed = activity_rx.changed() => {
-                    if changed.is_err() {
-                        return;
-                    }
                 }
             }
         }
@@ -573,7 +591,7 @@ async fn run_sidecar_with_timeout(
                 match heartbeat.as_mut() {
                     Some((interval, tx)) => {
                         interval.tick().await;
-                        let _ = tx.send(Instant::now());
+                        tx.send_replace(Instant::now());
                     }
                     None => std::future::pending::<()>().await,
                 }

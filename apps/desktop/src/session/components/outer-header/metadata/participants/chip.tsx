@@ -6,21 +6,19 @@ import { Button } from "@hypr/ui/components/ui/button";
 
 import * as main from "~/store/tinybase/store/main";
 import { useTabs } from "~/store/zustand/tabs/index";
-import { parseTranscriptHints, updateTranscriptHints } from "~/stt/utils";
+import {
+  parseSpeakerAssignmentValue,
+  parseTranscriptHints,
+  updateTranscriptHints,
+} from "~/stt/utils";
 
 export function ParticipantChip({ mappingId }: { mappingId: string }) {
   const details = useParticipantDetails(mappingId);
 
   const assignedHumanId = details?.humanId;
-  const sessionId = details?.sessionId;
   const source = details?.source;
 
-  const handleRemove = useRemoveParticipant({
-    mappingId,
-    assignedHumanId,
-    sessionId,
-    source,
-  });
+  const removeParticipant = useRemoveParticipant();
 
   const handleClick = useCallback(() => {
     if (assignedHumanId) {
@@ -51,7 +49,7 @@ export function ParticipantChip({ mappingId }: { mappingId: string }) {
         className="ml-0.5 h-3 w-3 p-0 hover:bg-transparent"
         onClick={(e) => {
           e.stopPropagation();
-          handleRemove();
+          removeParticipant(mappingId);
         }}
       >
         <X className="h-2.5 w-2.5" />
@@ -87,78 +85,54 @@ function useParticipantDetails(mappingId: string) {
       (result.human_linkedin_username as string | undefined) || undefined,
     orgId: (result.org_id as string | undefined) || undefined,
     orgName: result.org_name as string | undefined,
-    sessionId: result.session_id as string,
     source: source as string | undefined,
   };
 }
 
-function parseHumanIdFromHintValue(value: unknown): string | undefined {
-  let data = value;
-  if (typeof value === "string") {
-    try {
-      data = JSON.parse(value);
-    } catch {
-      return undefined;
-    }
-  }
-
-  if (data && typeof data === "object" && "human_id" in data) {
-    const humanId = (data as Record<string, unknown>).human_id;
-    return typeof humanId === "string" ? humanId : undefined;
-  }
-
-  return undefined;
-}
-
-function useRemoveParticipant({
-  mappingId,
-  assignedHumanId,
-  sessionId,
-  source,
-}: {
-  mappingId: string;
-  assignedHumanId: string | undefined;
-  sessionId: string | undefined;
-  source: string | undefined;
-}) {
+export function useRemoveParticipant() {
   const store = main.UI.useStore(main.STORE_ID);
   const indexes = main.UI.useIndexes(main.STORE_ID);
 
-  return useCallback(() => {
-    if (!store) {
-      return;
-    }
-
-    if (assignedHumanId && sessionId && indexes) {
-      const transcriptIds = indexes.getSliceRowIds(
-        main.INDEXES.transcriptBySession,
-        sessionId,
-      );
-
-      for (const transcriptId of transcriptIds) {
-        const hints = parseTranscriptHints(store, transcriptId);
-        if (hints.length === 0) continue;
-
-        const filteredHints = hints.filter((hint) => {
-          if (hint.type !== "user_speaker_assignment") {
-            return true;
-          }
-          const hintHumanId = parseHumanIdFromHintValue(hint.value);
-          return hintHumanId !== assignedHumanId;
-        });
-
-        if (filteredHints.length !== hints.length) {
-          updateTranscriptHints(store, transcriptId, filteredHints);
-        }
+  return useCallback(
+    (mappingId: string) => {
+      if (!store) {
+        return;
       }
-    }
 
-    if (source === "auto") {
-      store.setPartialRow("mapping_session_participant", mappingId, {
-        source: "excluded",
+      const {
+        human_id: humanId,
+        session_id: sessionId,
+        source,
+      } = store.getRow("mapping_session_participant", mappingId);
+
+      store.transaction(() => {
+        if (humanId && sessionId && indexes) {
+          for (const transcriptId of indexes.getSliceRowIds(
+            main.INDEXES.transcriptBySession,
+            sessionId,
+          )) {
+            const hints = parseTranscriptHints(store, transcriptId);
+            const filteredHints = hints.filter(
+              (hint) =>
+                (hint.type !== "user_speaker_assignment" &&
+                  hint.type !== "voice_auto_assignment") ||
+                parseSpeakerAssignmentValue(hint)?.humanId !== humanId,
+            );
+            if (filteredHints.length !== hints.length) {
+              updateTranscriptHints(store, transcriptId, filteredHints);
+            }
+          }
+        }
+
+        if (source === "auto") {
+          store.setPartialRow("mapping_session_participant", mappingId, {
+            source: "excluded",
+          });
+        } else {
+          store.delRow("mapping_session_participant", mappingId);
+        }
       });
-    } else {
-      store.delRow("mapping_session_participant", mappingId);
-    }
-  }, [store, indexes, mappingId, assignedHumanId, sessionId, source]);
+    },
+    [store, indexes],
+  );
 }

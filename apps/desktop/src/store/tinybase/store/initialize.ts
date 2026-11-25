@@ -1,7 +1,10 @@
 import { useEffect } from "react";
 
+import { getCurrentWebviewWindowLabel } from "@hypr/plugin-windows";
+
 import type { Store } from "./main";
 
+import { restoreVoiceMatchedParticipants } from "~/services/speaker-identification/roster";
 import { DEFAULT_USER_ID } from "~/shared/utils";
 
 export function useInitializeStore(
@@ -47,6 +50,10 @@ function initializeStore(store: Store): void {
         title: "Welcome to Anarlog",
         raw_md: "",
       });
+    }
+
+    if (getCurrentWebviewWindowLabel() === "main") {
+      restoreVoiceMatchedParticipants(store);
     }
   });
 }

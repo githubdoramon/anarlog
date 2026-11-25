@@ -129,17 +129,17 @@ describe("PostSessionAccessory", () => {
     );
   });
 
-  it("starts regeneration without local batch state bookkeeping", async () => {
+  it("starts transcription without local batch state bookkeeping", async () => {
     render(
       <PostSessionAccessory
         sessionId="session-1"
         hasAudio
-        hasTranscript
+        hasTranscript={false}
         isTranscriptExpanded
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Regenerate" }));
+    fireEvent.click(screen.getByRole("button", { name: "Generate" }));
 
     await waitFor(() => {
       expect(audioPathMock).toHaveBeenCalledWith("session-1");
@@ -151,12 +151,12 @@ describe("PostSessionAccessory", () => {
     expect(handleBatchFailedMock).not.toHaveBeenCalled();
   });
 
-  it("uses the selected remote speaker count when regenerating", async () => {
+  it("uses the selected remote speaker count when generating a transcript", async () => {
     render(
       <PostSessionAccessory
         sessionId="session-1"
         hasAudio
-        hasTranscript
+        hasTranscript={false}
         isTranscriptExpanded
       />,
     );
@@ -164,7 +164,7 @@ describe("PostSessionAccessory", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Increase remote speakers" }),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Regenerate" }));
+    fireEvent.click(screen.getByRole("button", { name: "Generate" }));
 
     await waitFor(() => {
       expect(runBatchMock).toHaveBeenCalledWith("/tmp/session.wav", {
@@ -212,6 +212,31 @@ describe("PostSessionAccessory", () => {
     expect(screen.getByTestId("timeline")).toBeTruthy();
     expect(screen.queryByTestId("transcript")).toBeNull();
   });
+
+  it.each([
+    { hasTranscript: false, isTranscriptExpanded: false },
+    { hasTranscript: true, isTranscriptExpanded: false },
+    { hasTranscript: true, isTranscriptExpanded: true },
+  ])(
+    "shows transcription errors with transcript=$hasTranscript and expanded=$isTranscriptExpanded",
+    ({ hasTranscript, isTranscriptExpanded }) => {
+      render(
+        <PostSessionAccessory
+          sessionId="session-1"
+          hasAudio
+          hasTranscript={hasTranscript}
+          isTranscriptExpanded={isTranscriptExpanded}
+          batchError="Transcription timed out after 60 seconds without progress."
+        />,
+      );
+
+      expect(screen.getByRole("alert").textContent).toContain("timed out");
+      expect(screen.getByTestId("timeline")).toBeTruthy();
+      expect(Boolean(screen.queryByTestId("transcript"))).toBe(
+        isTranscriptExpanded,
+      );
+    },
+  );
 
   it("lets expanded transcript content fill the resizable bottom panel", () => {
     render(
