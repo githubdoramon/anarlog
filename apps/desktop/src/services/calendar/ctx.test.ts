@@ -1,4 +1,4 @@
-import { createMergeableStore } from "tinybase/with-schemas";
+import { createMergeableStore, createQueries } from "tinybase/with-schemas";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import { SCHEMA } from "@hypr/store";
@@ -13,7 +13,19 @@ vi.mock("@hypr/plugin-calendar", () => ({
   },
 }));
 
-import { syncCalendars } from "./ctx";
+const outlook = vi.hoisted(() => ({
+  listOutlookLocalCalendars: vi.fn(),
+  listOutlookLocalEvents: vi.fn(),
+}));
+vi.mock("~/calendar/outlook-local", () => ({
+  ...outlook,
+  OUTLOOK_LOCAL_CONNECTION_PREFIX: "outlook-local:",
+}));
+
+import { createCtx, syncCalendars } from "./ctx";
+import { fetchIncomingEvents } from "./fetch";
+
+import { QUERIES } from "~/store/tinybase/store/main";
 
 function createStore() {
   const store = createMergeableStore()
@@ -38,6 +50,74 @@ function getCalendarsByConnection(
 describe("syncCalendars", () => {
   beforeEach(() => {
     pluginCalendar.listCalendars.mockReset();
+    outlook.listOutlookLocalCalendars.mockReset();
+    outlook.listOutlookLocalEvents.mockReset();
+  });
+
+  test("imports Outlook calendars and recurring meetings into the desktop sync pipeline", async () => {
+    const store = createStore();
+    const connectionId = "outlook-local:account";
+    const email = "owner@example.com";
+    const queries = createQueries(store).setQueryDefinition(
+      QUERIES.enabledCalendars,
+      "calendars",
+      ({ select, where }) => {
+        select("enabled");
+        where("enabled", true);
+      },
+    );
+    outlook.listOutlookLocalCalendars.mockResolvedValue({
+      email,
+      items: [
+        { id: "calendar", name: "Work", isDefaultCalendar: true },
+        { id: "other", name: "Other" },
+      ],
+    });
+    outlook.listOutlookLocalEvents.mockResolvedValue({
+      email,
+      items: [
+        {
+          id: "occurrence",
+          subject: "Review",
+          start: { dateTime: "2026-11-27T10:00:00.0000000" },
+          end: { dateTime: "2026-11-27T11:00:00.0000000" },
+          seriesMasterId: "series",
+          onlineMeeting: { joinUrl: "https://teams.microsoft.com/meet/123" },
+          organizer: { emailAddress: { address: "organizer@example.com" } },
+          attendees: [{ emailAddress: { address: email } }],
+        },
+      ],
+    });
+
+    const failures = await syncCalendars(store, [
+      { provider: "outlook", connection_ids: [connectionId] },
+    ]);
+    expect(failures.size).toBe(0);
+    expect(getCalendarsByConnection(store, "outlook")).toEqual([
+      expect.objectContaining({ name: "Work", enabled: true, source: email }),
+      expect.objectContaining({ name: "Other", enabled: false }),
+    ]);
+    expect(pluginCalendar.listCalendars).not.toHaveBeenCalled();
+
+    const ctx = createCtx(store, queries, "outlook", connectionId)!;
+    const { events, participants } = await fetchIncomingEvents(ctx);
+    expect(outlook.listOutlookLocalEvents).toHaveBeenCalledTimes(1);
+    expect(outlook.listOutlookLocalEvents).toHaveBeenCalledWith(
+      expect.objectContaining({ calendarId: "calendar", connectionId }),
+    );
+    expect(events).toEqual([
+      expect.objectContaining({
+        tracking_id_event: "occurrence",
+        started_at: "2026-11-27T10:00:00.000Z",
+        ended_at: "2026-11-27T11:00:00.000Z",
+        meeting_link: "https://teams.microsoft.com/meet/123",
+        recurrence_series_id: "series",
+        has_recurrence_rules: true,
+      }),
+    ]);
+    expect(participants.get("occurrence")).toContainEqual(
+      expect.objectContaining({ email, is_current_user: true }),
+    );
   });
 
   test("keeps Google calendars isolated per connection when ids overlap", async () => {

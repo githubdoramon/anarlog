@@ -71,7 +71,7 @@ export function useOAuthCalendarSelection(config: CalendarProvider) {
 
     const grouped = new Map<
       string,
-      { connectionId?: string; calendars: CalendarItem[] }
+      { connectionId?: string; sourceName: string; calendars: CalendarItem[] }
     >();
 
     for (const [id, cal] of providerCalendars) {
@@ -82,10 +82,16 @@ export function useOAuthCalendarSelection(config: CalendarProvider) {
         (connectionId ? sourceMap.get(connectionId) : undefined) ||
         singleSource ||
         config.displayName;
-      if (!grouped.has(source)) {
-        grouped.set(source, { connectionId, calendars: [] });
+      const groupKey =
+        config.id === "outlook" ? (connectionId ?? source) : source;
+      if (!grouped.has(groupKey)) {
+        grouped.set(groupKey, {
+          connectionId,
+          sourceName: source,
+          calendars: [],
+        });
       }
-      const group = grouped.get(source)!;
+      const group = grouped.get(groupKey)!;
       if (!group.connectionId && connectionId) {
         group.connectionId = connectionId;
       }
@@ -98,9 +104,9 @@ export function useOAuthCalendarSelection(config: CalendarProvider) {
     }
 
     return {
-      groups: Array.from(grouped.entries()).map(([sourceName, group]) => ({
+      groups: Array.from(grouped.values()).map((group) => ({
         id: group.connectionId,
-        sourceName,
+        sourceName: group.sourceName,
         calendars: group.calendars,
       })),
       connectionSourceMap: sourceMap,

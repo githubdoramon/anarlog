@@ -16,6 +16,7 @@ import { AppleCalendarSelection } from "./apple/calendar-selection";
 import { AccessPermissionRow, TroubleShootingLink } from "./apple/permission";
 import { GoogleLocalProviderContent } from "./google-local-provider-content";
 import { OAuthProviderContent } from "./oauth/provider-content";
+import { OutlookLocalProviderContent } from "./outlook-local-provider-content";
 import { type CalendarProvider, PROVIDERS } from "./shared";
 
 import { useAuth } from "~/auth";
@@ -292,6 +293,9 @@ function ProviderAccordionItem({
         )}
         {provider.id === "google" && !provider.nangoIntegrationId && (
           <GoogleLocalProviderContent config={provider} />
+        )}
+        {provider.id === "outlook" && (
+          <OutlookLocalProviderContent config={provider} />
         )}
       </AccordionContent>
     </AccordionItem>

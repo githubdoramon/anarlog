@@ -117,6 +117,16 @@ fn ui_content(deep_link: &DeepLink) -> (bool, &'static str, &'static str) {
             "Google Calendar authorization failed",
             "Please close this window and try again.",
         ),
+        DeepLink::OutlookCalendarCallback(s) if s.code.is_some() && s.error.is_none() => (
+            true,
+            "Outlook Calendar authorized",
+            "Click the button below to return to the app.",
+        ),
+        DeepLink::OutlookCalendarCallback(_) => (
+            false,
+            "Outlook Calendar authorization failed",
+            "Please close this window and try again.",
+        ),
         DeepLink::IntegrationCallback(s) if s.status == "success" => (
             true,
             "Connected successfully",

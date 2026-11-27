@@ -10,6 +10,7 @@ export const env = createEnv({
     VITE_GOOGLE_AUTH_CLIENT_SECRET: z.string().min(1).optional(),
     VITE_GOOGLE_CALENDAR_CLIENT_ID: z.string().min(1).optional(),
     VITE_GOOGLE_CALENDAR_CLIENT_SECRET: z.string().min(1).optional(),
+    VITE_MICROSOFT_CALENDAR_CLIENT_ID: z.string().min(1).optional(),
     VITE_PRO_PRODUCT_ID: z.string().min(1).optional(),
     VITE_APP_VERSION: z.string().min(1).optional(),
   },

@@ -13,6 +13,11 @@ import {
   listGoogleLocalCalendars,
 } from "~/calendar/google-local";
 import {
+  listOutlookAccounts,
+  listOutlookLocalCalendars,
+  OUTLOOK_LOCAL_CONNECTION_PREFIX,
+} from "~/calendar/outlook-local";
+import {
   findCalendarByTrackingId,
   getCalendarTrackingKey,
 } from "~/calendar/utils";
@@ -110,6 +115,15 @@ export async function getProviderConnections(): Promise<
     }
   }
 
+  try {
+    const accounts = await listOutlookAccounts();
+    connections.push({
+      provider: "outlook",
+      connection_ids: accounts.map(({ id }) => id),
+    });
+  } catch (error) {
+    console.warn("[calendar-sync] Outlook connection discovery failed", error);
+  }
   return connections;
 }
 
@@ -143,6 +157,22 @@ export async function syncCalendars(
               source: item.primary ? item.id : "Google",
               color: item.backgroundColor ?? "#4285f4",
               is_primary: item.primary ?? false,
+              can_edit: null,
+              raw: "",
+            })),
+          });
+        } else if (provider === "outlook") {
+          const { items, email } =
+            await listOutlookLocalCalendars(connectionId);
+          perConnection.push({
+            connectionId,
+            calendars: items.map((item) => ({
+              provider,
+              id: item.id,
+              title: item.name || "Untitled",
+              source: email,
+              color: item.hexColor || "#0078d4",
+              is_primary: item.isDefaultCalendar ?? false,
               can_edit: null,
               raw: "",
             })),
@@ -182,6 +212,11 @@ export async function syncCalendars(
 
       for (const rowId of store.getRowIds("calendars")) {
         const row = store.getRow("calendars", rowId);
+        if (
+          row.provider === "outlook" &&
+          !row.connection_id?.startsWith(OUTLOOK_LOCAL_CONNECTION_PREFIX)
+        )
+          continue;
         if (
           row.provider === provider &&
           (!requestedConnectionIds.has(row.connection_id as string) ||
@@ -229,7 +264,8 @@ export async function syncCalendars(
             name: cal.title,
             enabled:
               existing?.enabled ??
-              (connectionId === GOOGLE_LOCAL_CONNECTION_ID &&
+              ((provider === "outlook" ||
+                connectionId === GOOGLE_LOCAL_CONNECTION_ID) &&
                 cal.is_primary === true),
             provider,
             source: cal.source ?? undefined,

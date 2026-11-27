@@ -8,7 +8,6 @@ import { commands as openerCommands } from "@hypr/plugin-opener2";
 import { OnboardingButton, OnboardingAnarlogIcon } from "./shared";
 
 import { useAuth } from "~/auth";
-import { useBillingAccess } from "~/auth/billing";
 import { useConnections } from "~/auth/useConnections";
 import { useAppleCalendarSelection } from "~/calendar/components/apple/calendar-selection";
 import { TroubleShootingLink } from "~/calendar/components/apple/permission";
@@ -19,6 +18,7 @@ import {
 import { SyncProvider, useSync } from "~/calendar/components/context";
 import { useOAuthCalendarSelection } from "~/calendar/components/oauth/calendar-selection";
 import { ReconnectRequiredIndicator } from "~/calendar/components/oauth/status";
+import { OutlookLocalProviderContent } from "~/calendar/components/outlook-local-provider-content";
 import { PROVIDERS } from "~/calendar/components/shared";
 import { useEnabledCalendars } from "~/calendar/hooks";
 import { useMountEffect } from "~/shared/hooks/useMountEffect";
@@ -242,191 +242,6 @@ function addIntegrationMenus({
   });
 }
 
-function OutlookCalendarConnectedContent({
-  providerConnections,
-}: {
-  providerConnections: ConnectionItem[];
-}) {
-  const { scheduleSync } = useSync();
-  const {
-    groups,
-    connectionSourceMap,
-    handleRefresh,
-    handleToggle,
-    isLoading,
-  } = useOAuthCalendarSelection(OUTLOOK_PROVIDER!);
-  const reconnectRequiredConnections = useMemo(
-    () =>
-      providerConnections.filter(
-        (connection) => connection.status === "reconnect_required",
-      ),
-    [providerConnections],
-  );
-  const groupsWithMenus = useMemo(
-    () =>
-      addIntegrationMenus({
-        groups,
-        connections: providerConnections,
-        connectionSourceMap,
-        provider: OUTLOOK_PROVIDER!,
-      }),
-    [connectionSourceMap, groups, providerConnections],
-  );
-
-  useMountEffect(() => {
-    scheduleSync();
-  });
-
-  return (
-    <div className="flex flex-col gap-3">
-      {reconnectRequiredConnections.length > 0 && (
-        <div className="flex items-start gap-2 text-sm text-amber-700">
-          <span className="pt-1">
-            <ReconnectRequiredIndicator />
-          </span>
-          <p>
-            Some Outlook accounts need attention. Open the account menu to
-            reconnect or disconnect them.
-          </p>
-        </div>
-      )}
-
-      <CalendarSelection
-        key={getCalendarSelectionKey(groupsWithMenus)}
-        groups={groupsWithMenus}
-        onToggle={handleToggle}
-        onRefresh={handleRefresh}
-        isLoading={isLoading}
-        disableHoverTone
-        className="rounded-xl border border-white/45 bg-white/28 shadow-[inset_0_1px_0_rgba(255,255,255,0.4),0_8px_24px_-20px_rgba(87,83,78,0.35)] backdrop-blur-md backdrop-saturate-150"
-      />
-
-      <OnboardingButton
-        type="button"
-        onClick={() =>
-          void openOnboardingIntegrationUrl(
-            OUTLOOK_PROVIDER?.nangoIntegrationId,
-            undefined,
-            "connect",
-          )
-        }
-        className="flex items-center gap-3 border border-neutral-200 bg-white text-stone-800 shadow-[0_2px_6px_rgba(87,83,78,0.08),0_10px_18px_-10px_rgba(87,83,78,0.22)] hover:bg-stone-50"
-      >
-        {OUTLOOK_PROVIDER?.icon}
-        Add another account
-      </OnboardingButton>
-    </div>
-  );
-}
-
-function OutlookCalendarProvider({ onSignIn }: { onSignIn: () => void }) {
-  const auth = useAuth();
-  const { isPro, isReady, upgradeToPro } = useBillingAccess();
-  const { data: connections, isPending, isError } = useConnections(isPro);
-  const [isHovered, setHovered] = useState(false);
-  const providerConnections = useMemo(
-    () =>
-      connections?.filter(
-        (connection) =>
-          connection.integration_id === OUTLOOK_PROVIDER?.nangoIntegrationId,
-      ) ?? [],
-    [connections],
-  );
-
-  const handleConnect = useCallback(() => {
-    if (!auth.session) {
-      onSignIn();
-      return;
-    }
-
-    if (!isPro) {
-      upgradeToPro();
-      return;
-    }
-
-    void openOnboardingIntegrationUrl(
-      OUTLOOK_PROVIDER?.nangoIntegrationId,
-      undefined,
-      "connect",
-    );
-  }, [auth.session, isPro, onSignIn, upgradeToPro]);
-
-  if (!OUTLOOK_PROVIDER) {
-    return null;
-  }
-
-  if (isError) {
-    return (
-      <p className="text-sm text-red-600">Failed to load Outlook Calendar</p>
-    );
-  }
-
-  if (providerConnections.length > 0) {
-    return (
-      <OutlookCalendarConnectedContent
-        providerConnections={providerConnections}
-      />
-    );
-  }
-
-  const isSignedIn = !!auth.session;
-
-  return (
-    <OnboardingButton
-      onClick={handleConnect}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
-      onFocus={() => setHovered(true)}
-      onBlur={() => setHovered(false)}
-      disabled={
-        isSignedIn && (isPending || (auth.session !== null && !isReady))
-      }
-      className={
-        isSignedIn
-          ? "gho flex items-center gap-3 border border-neutral-200 bg-white text-stone-800 shadow-[0_2px_6px_rgba(87,83,78,0.08),0_10px_18px_-10px_rgba(87,83,78,0.22)] hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-white"
-          : "border-1 border-neutral-200 bg-gray-100 text-stone-800 shadow-[0_2px_6px_rgba(87,83,78,0.01),0_10px_18px_-10px_rgba(87,83,78,0.1)] transition-all duration-150 hover:border-stone-600 hover:bg-stone-800 hover:text-white focus-visible:border-stone-600 focus-visible:bg-stone-800 focus-visible:text-white"
-      }
-    >
-      {!isSignedIn ? (
-        <span className="grid items-center overflow-hidden">
-          <span className="invisible col-start-1 row-start-1 flex items-center justify-center gap-3">
-            <OnboardingAnarlogIcon />
-            Sign in to Anarlog
-          </span>
-
-          <motion.span
-            className="col-start-1 row-start-1 flex items-center justify-center gap-3"
-            animate={{ y: isHovered ? "100%" : "0%" }}
-            transition={{ type: "spring", bounce: 0.15, duration: 0.35 }}
-          >
-            {OUTLOOK_PROVIDER.icon}
-            <div className="flex flex-col items-start justify-center">
-              <p className="text-md font-normal text-neutral-900">Outlook</p>
-              <span className="text-xs font-normal text-neutral-500">
-                Only in Pro
-              </span>
-            </div>
-          </motion.span>
-
-          <motion.span
-            className="col-start-1 row-start-1 flex items-center justify-center gap-3"
-            animate={{ y: isHovered ? "0%" : "-150%" }}
-            transition={{ type: "spring", bounce: 0.15, duration: 0.35 }}
-          >
-            <OnboardingAnarlogIcon />
-            Sign in to Anarlog
-          </motion.span>
-        </span>
-      ) : (
-        <>
-          {OUTLOOK_PROVIDER.icon}
-          Connect Outlook
-        </>
-      )}
-    </OnboardingButton>
-  );
-}
-
 function GoogleCalendarProvider({ onSignIn }: { onSignIn: () => void }) {
   const auth = useAuth();
   const { data: connections, isPending, isError } = useConnections();
@@ -558,7 +373,9 @@ function CalendarSectionContent({
             />
           )}
           <GoogleCalendarProvider onSignIn={onSignIn} />
-          <OutlookCalendarProvider onSignIn={onSignIn} />
+          {OUTLOOK_PROVIDER && (
+            <OutlookLocalProviderContent config={OUTLOOK_PROVIDER} onboarding />
+          )}
         </div>
       ) : (
         // for the case when the user has no connected calendars yet we show the calendars in a row
@@ -573,7 +390,9 @@ function CalendarSectionContent({
           )}
 
           <GoogleCalendarProvider onSignIn={onSignIn} />
-          <OutlookCalendarProvider onSignIn={onSignIn} />
+          {OUTLOOK_PROVIDER && (
+            <OutlookLocalProviderContent config={OUTLOOK_PROVIDER} onboarding />
+          )}
         </div>
       )}
 

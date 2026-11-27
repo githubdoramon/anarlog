@@ -41,10 +41,11 @@ deepLinkEvent: "plugin:deeplink2:deep-link-event"
 
 export type AuthCallbackSearch = { access_token: string | null; refresh_token: string | null; code: string | null; state: string | null; scope: string | null; error: string | null }
 export type BillingRefreshSearch = Record<string, never>
-export type DeepLink = { to: "/auth/callback"; search: AuthCallbackSearch } | { to: "/billing/refresh"; search: BillingRefreshSearch } | { to: "/google-calendar/callback"; search: GoogleCalendarCallbackSearch } | { to: "/integration/callback"; search: IntegrationCallbackSearch }
+export type DeepLink = { to: "/auth/callback"; search: AuthCallbackSearch } | { to: "/billing/refresh"; search: BillingRefreshSearch } | { to: "/google-calendar/callback"; search: GoogleCalendarCallbackSearch } | { to: "/integration/callback"; search: IntegrationCallbackSearch } | { to: "/outlook-calendar/callback"; search: OutlookCalendarCallbackSearch }
 export type DeepLinkEvent = DeepLink
 export type GoogleCalendarCallbackSearch = { code: string | null; state: string | null; scope: string | null; error: string | null }
 export type IntegrationCallbackSearch = { integration_id: string; status: string; return_to: string | null }
+export type OutlookCalendarCallbackSearch = { code: string | null; state: string | null; error: string | null }
 
 /** tauri-specta globals **/
 

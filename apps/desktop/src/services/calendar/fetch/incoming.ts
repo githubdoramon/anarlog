@@ -1,3 +1,4 @@
+import type { OutlookEvent } from "@hypr/api-client";
 import { commands as calendarCommands } from "@hypr/plugin-calendar";
 import type { CalendarEvent } from "@hypr/plugin-calendar";
 
@@ -13,6 +14,7 @@ import {
   listGoogleLocalEvents,
   type GoogleEvent,
 } from "~/calendar/google-local";
+import { listOutlookLocalEvents } from "~/calendar/outlook-local";
 
 export class CalendarFetchError extends Error {
   constructor(
@@ -35,6 +37,9 @@ export async function fetchIncomingEvents(ctx: Ctx): Promise<{
     ctx.connectionId === GOOGLE_LOCAL_CONNECTION_ID
   ) {
     return fetchGoogleLocalIncomingEvents(ctx);
+  }
+  if (ctx.provider === "outlook") {
+    return fetchOutlookIncomingEvents(ctx);
   }
 
   const trackingIds = Array.from(ctx.calendarTrackingIdToId.keys());
@@ -188,6 +193,103 @@ function getGoogleMeetingLink(event: GoogleEvent) {
     (entry) => entry.entryPointType === "video" && entry.uri,
   )?.uri;
   return conferenceLink ?? event.hangoutLink ?? event.htmlLink;
+}
+
+async function fetchOutlookIncomingEvents(ctx: Ctx) {
+  const results = await Promise.all(
+    Array.from(ctx.calendarTrackingIdToId.keys(), async (trackingId) => {
+      try {
+        const { items, email } = await listOutlookLocalEvents({
+          connectionId: ctx.connectionId,
+          calendarId: trackingId,
+          from: ctx.from,
+          to: ctx.to,
+        });
+        return Promise.all(
+          items.map((item) => normalizeOutlookEvent(item, trackingId, email)),
+        );
+      } catch (error) {
+        throw new CalendarFetchError(
+          trackingId,
+          error instanceof Error ? error.message : String(error),
+        );
+      }
+    }),
+  );
+
+  const events: IncomingEvent[] = [];
+  const participants: IncomingParticipants = new Map();
+  for (const { event, eventParticipants } of results.flat()) {
+    events.push(event);
+    if (eventParticipants.length > 0) {
+      participants.set(event.tracking_id_event, eventParticipants);
+    }
+  }
+  return { events, participants };
+}
+
+async function normalizeOutlookEvent(
+  item: OutlookEvent,
+  calendarId: string,
+  accountEmail: string,
+) {
+  const location = item.location?.displayName ?? undefined;
+  const description = item.body?.content ?? undefined;
+  const organizer = item.organizer?.emailAddress;
+  const eventParticipants: EventParticipant[] = [];
+  if (organizer) {
+    eventParticipants.push({
+      name: organizer.name ?? undefined,
+      email: organizer.address ?? undefined,
+      is_organizer: true,
+      is_current_user: item.isOrganizer === true,
+    });
+  }
+
+  const organizerEmail = organizer?.address?.toLowerCase();
+  for (const attendee of item.attendees ?? []) {
+    const person = attendee.emailAddress;
+    const email = person?.address?.toLowerCase();
+    if (
+      attendee.type === "resource" ||
+      !person ||
+      (email && email === organizerEmail)
+    )
+      continue;
+    eventParticipants.push({
+      name: person.name ?? undefined,
+      email: person.address ?? undefined,
+      is_organizer: false,
+      is_current_user: email === accountEmail.toLowerCase(),
+    });
+  }
+
+  const event: IncomingEvent = {
+    tracking_id_event: item.id,
+    tracking_id_calendar: calendarId,
+    title: item.subject ?? undefined,
+    started_at: outlookDateToIso(item.start?.dateTime),
+    ended_at: outlookDateToIso(item.end?.dateTime),
+    location,
+    description,
+    meeting_link:
+      item.onlineMeeting?.joinUrl ??
+      item.onlineMeetingUrl ??
+      (await extractMeetingLink(description, location)),
+    recurrence_series_id: item.seriesMasterId ?? undefined,
+    has_recurrence_rules: !!(item.seriesMasterId || item.recurrence),
+    is_all_day: item.isAllDay === true,
+  };
+  return { event, eventParticipants };
+}
+
+function outlookDateToIso(value?: string) {
+  if (!value) return undefined;
+  const timestamp = value.replace(/(\.\d{3})\d+/, "$1");
+  const date = new Date(
+    /(?:Z|[+-]\d{2}:\d{2})$/i.test(timestamp) ? timestamp : `${timestamp}Z`,
+  );
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
 }
 
 async function normalizeCalendarEvent(calendarEvent: CalendarEvent): Promise<{

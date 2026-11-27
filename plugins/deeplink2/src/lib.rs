@@ -9,7 +9,7 @@ mod docs;
 pub use error::{Error, Result};
 pub use types::{
     AuthCallbackSearch, BillingRefreshSearch, DeepLink, DeepLinkEvent,
-    GoogleCalendarCallbackSearch, IntegrationCallbackSearch,
+    GoogleCalendarCallbackSearch, IntegrationCallbackSearch, OutlookCalendarCallbackSearch,
 };
 
 use std::str::FromStr;
@@ -88,6 +88,20 @@ mod test {
     fn export() {
         export_types();
         export_docs();
+    }
+
+    #[test]
+    fn outlook_callback_preserves_authorization_state() {
+        let callback = server::parse_callback(
+            "/outlook-calendar/callback",
+            "code=auth-code&state=random-state&session_state=microsoft-session",
+        )
+        .unwrap();
+        let DeepLink::OutlookCalendarCallback(search) = callback else {
+            panic!("expected Outlook callback");
+        };
+        assert_eq!(search.code.as_deref(), Some("auth-code"));
+        assert_eq!(search.state.as_deref(), Some("random-state"));
     }
 
     fn export_types() {

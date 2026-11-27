@@ -14,6 +14,7 @@ import {
   GOOGLE_OAUTH_REDIRECT_URI_KEY,
   GOOGLE_OAUTH_VERIFIER_KEY,
 } from "~/calendar/google-local";
+import { createPkceChallenge } from "~/calendar/pkce";
 import { env } from "~/env";
 import { getScheme } from "~/shared/utils";
 
@@ -21,29 +22,6 @@ const GOOGLE_CALENDAR_SCOPE =
   "https://www.googleapis.com/auth/calendar.readonly";
 const GOOGLE_OAUTH_AUTHORIZE_URL =
   "https://accounts.google.com/o/oauth2/v2/auth";
-
-function base64Url(bytes: ArrayBuffer) {
-  const binary = String.fromCharCode(...new Uint8Array(bytes));
-  return btoa(binary)
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/g, "");
-}
-
-async function createPkceChallenge() {
-  const verifierBytes = new Uint8Array(32);
-  crypto.getRandomValues(verifierBytes);
-  const verifier = base64Url(verifierBytes);
-  const challengeBytes = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(verifier),
-  );
-
-  return {
-    verifier,
-    challenge: base64Url(challengeBytes),
-  };
-}
 
 async function openGoogleCalendarOAuth() {
   const clientId = env.VITE_GOOGLE_CALENDAR_CLIENT_ID;

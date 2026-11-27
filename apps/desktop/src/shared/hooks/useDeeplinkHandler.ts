@@ -9,6 +9,7 @@ import { sonnerToast } from "@hypr/ui/components/ui/toast";
 
 import { useAuth } from "~/auth";
 import { connectGoogleCalendarFromCode } from "~/calendar/google-local";
+import { completeOutlookAuthorization } from "~/calendar/outlook-local";
 import { CALENDAR_SYNC_TASK_ID } from "~/services/calendar";
 import * as main from "~/store/tinybase/store/main";
 import { useTabs } from "~/store/zustand/tabs";
@@ -101,6 +102,20 @@ export function useDeeplinkHandler() {
               e instanceof Error
                 ? e.message
                 : "Failed to connect Google Calendar",
+            );
+          });
+      } else if (payload.to === "/outlook-calendar/callback") {
+        void completeOutlookAuthorization(payload.search)
+          .then((connected) => {
+            if (!connected) return;
+            refreshIntegrationState();
+            sonnerToast.success("Outlook account connected");
+          })
+          .catch((error) => {
+            sonnerToast.error(
+              error instanceof Error
+                ? error.message
+                : "Failed to connect Outlook",
             );
           });
       } else if (payload.to === "/integration/callback") {

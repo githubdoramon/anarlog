@@ -26,6 +26,25 @@ pub enum DeepLink {
     GoogleCalendarCallback(GoogleCalendarCallbackSearch),
     #[serde(rename = "/integration/callback")]
     IntegrationCallback(IntegrationCallbackSearch),
+    #[serde(rename = "/outlook-calendar/callback")]
+    OutlookCalendarCallback(OutlookCalendarCallbackSearch),
+}
+
+#[derive(Clone, Serialize, Deserialize, Type)]
+pub struct OutlookCalendarCallbackSearch {
+    pub code: Option<String>,
+    pub state: Option<String>,
+    pub error: Option<String>,
+}
+
+impl std::fmt::Debug for OutlookCalendarCallbackSearch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OutlookCalendarCallbackSearch")
+            .field("has_code", &self.code.is_some())
+            .field("has_state", &self.state.is_some())
+            .field("has_error", &self.error.is_some())
+            .finish()
+    }
 }
 
 impl DeepLink {
@@ -35,6 +54,7 @@ impl DeepLink {
             DeepLink::BillingRefresh(_) => "/billing/refresh",
             DeepLink::GoogleCalendarCallback(_) => "/google-calendar/callback",
             DeepLink::IntegrationCallback(_) => "/integration/callback",
+            DeepLink::OutlookCalendarCallback(_) => "/outlook-calendar/callback",
         }
     }
 }
@@ -62,6 +82,9 @@ impl FromStr for DeepLink {
                 Ok(DeepLink::GoogleCalendarCallback(serde_qs::from_str(query)?))
             }
             "integration/callback" => Ok(DeepLink::IntegrationCallback(serde_qs::from_str(query)?)),
+            "outlook-calendar/callback" => Ok(DeepLink::OutlookCalendarCallback(
+                serde_qs::from_str(query)?,
+            )),
             _ => Err(crate::Error::UnknownPath(full_path)),
         }
     }

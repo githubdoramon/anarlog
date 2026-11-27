@@ -49,7 +49,7 @@ const _PROVIDERS = [
     icon: <OutlookIcon size={20} />,
     platform: "all",
     docsPath: "https://char.com/docs/calendar/outlook",
-    nangoIntegrationId: "outlook",
+    nangoIntegrationId: undefined,
   },
 ] as const satisfies readonly CalendarProvider[];
 
