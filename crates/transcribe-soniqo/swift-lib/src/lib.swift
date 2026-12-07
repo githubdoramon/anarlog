@@ -228,7 +228,12 @@ private enum LoadedSpeechModel {
     case .omnilingual(let model):
       return try model.transcribeAudio(audio, sampleRate: sampleRate)
     case .qwen3(let model):
-      return model.transcribe(audio: audio, sampleRate: sampleRate, language: languageHint)
+      let text = model.transcribe(
+        audio: audio,
+        sampleRate: sampleRate,
+        language: Qwen3Transcription.languageName(languageHint)
+      )
+      return Qwen3Transcription.trimRepeatedPhrases(text)
     }
   }
 }

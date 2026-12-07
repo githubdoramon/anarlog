@@ -134,10 +134,7 @@ pub(super) async fn run_soniqo_batch(
             })?;
 
         let file_path = params.file_path.clone();
-        let language = listen_params
-            .languages
-            .first()
-            .map(hypr_language::Language::bcp47_code);
+        let language = soniqo_batch_language(model, &listen_params.languages);
 
         let prepared_channels = prepare_soniqo_batch_audio(&file_path)?;
         tracing::info!(
@@ -191,6 +188,26 @@ pub(super) async fn run_soniqo_batch(
     }
     .instrument(span)
     .await
+}
+
+fn soniqo_batch_language(
+    model: hypr_transcribe_soniqo::SoniqoModel,
+    languages: &[hypr_language::Language],
+) -> Option<String> {
+    let first = languages.first()?;
+    // Qwen's language prompt forces one language, so let it detect multilingual audio.
+    if matches!(
+        model,
+        hypr_transcribe_soniqo::SoniqoModel::Qwen3Small
+            | hypr_transcribe_soniqo::SoniqoModel::Qwen3Large
+    ) && languages
+        .iter()
+        .any(|language| language.iso639() != first.iso639())
+    {
+        return None;
+    }
+
+    Some(first.bcp47_code())
 }
 
 struct PreparedSoniqoChannel {
@@ -1350,6 +1367,30 @@ fn write_soniqo_channel_file(samples: &[f32]) -> crate::Result<tempfile::NamedTe
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hypr_transcribe_soniqo::SoniqoModel;
+
+    #[test]
+    fn qwen_batch_uses_detection_for_distinct_spoken_languages() {
+        let portuguese = "pt-PT".parse().unwrap();
+        let english = "en-US".parse().unwrap();
+
+        assert_eq!(
+            soniqo_batch_language(SoniqoModel::Qwen3Large, &[english, portuguese]),
+            None
+        );
+        assert_eq!(soniqo_batch_language(SoniqoModel::Qwen3Small, &[]), None);
+    }
+
+    #[test]
+    fn qwen_batch_keeps_a_single_spoken_language() {
+        let portuguese = "pt-PT".parse().unwrap();
+        let brazilian = "pt-BR".parse().unwrap();
+
+        assert_eq!(
+            soniqo_batch_language(SoniqoModel::Qwen3Large, &[portuguese, brazilian]).as_deref(),
+            Some("pt-PT")
+        );
+    }
 
     #[test]
     fn prepare_soniqo_batch_audio_splits_stereo_channels() {

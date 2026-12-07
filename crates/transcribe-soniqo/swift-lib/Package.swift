@@ -29,6 +29,11 @@ let package = Package(
         .product(name: "SwiftRs", package: "swift-rs"),
       ],
       path: "src"
-    )
+    ),
+    .testTarget(
+      name: "SoniqoSwiftTests",
+      dependencies: ["swift-lib"],
+      path: "tests"
+    ),
   ]
 )
