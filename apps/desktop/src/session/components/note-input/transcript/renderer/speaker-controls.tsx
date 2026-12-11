@@ -771,13 +771,13 @@ async function searchDigitalBrainContacts(
   }
 
   const response = await tauriFetch(
-    `${serverUrl}/api/orchestrator/contacts?query=${encodeURIComponent(query.trim())}`,
+    `${serverUrl}/api/mobile/contacts?include_knowledge=false&query=${encodeURIComponent(query.trim())}`,
     {
       headers: authHeaders,
     },
   );
   console.info("[digital-brain] contact_search_response", {
-    path: "/api/orchestrator/contacts",
+    path: "/api/mobile/contacts",
     status: response.status,
     ok: response.ok,
   });
