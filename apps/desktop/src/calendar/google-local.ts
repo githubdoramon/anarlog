@@ -15,6 +15,15 @@ export const GOOGLE_OAUTH_TOKENS_KEY = "anarlog.googleCalendarOAuth.tokens";
 export const GOOGLE_OAUTH_VERIFIER_KEY = "anarlog.googleCalendarOAuth.verifier";
 const GOOGLE_STORE_SCOPE = "google-calendar";
 const GOOGLE_TOKENS_KEY = "tokens";
+const GOOGLE_ACCOUNTS_KEY = "accounts";
+export const GOOGLE_LOCAL_CONNECTION_PREFIX = "google-local:";
+
+export function isGoogleLocalConnection(id: string) {
+  return (
+    id === GOOGLE_LOCAL_CONNECTION_ID ||
+    id.startsWith(GOOGLE_LOCAL_CONNECTION_PREFIX)
+  );
+}
 
 type GoogleTokenResponse = {
   access_token: string;
@@ -74,89 +83,114 @@ type GoogleEvent = {
   };
 };
 
-async function storeTokens(tokens: GoogleTokenResponse) {
-  const stored: StoredGoogleTokens = {
+type GoogleAccount = { id: string; email?: string; tokens: StoredGoogleTokens };
+let accountWrites = Promise.resolve();
+const pendingRefreshes = new Map<string, Promise<string>>();
+
+async function readAccounts(): Promise<GoogleAccount[]> {
+  const result = await store2Commands.getStr(
+    GOOGLE_STORE_SCOPE,
+    GOOGLE_ACCOUNTS_KEY,
+  );
+  if (result.status === "error")
+    throw new Error("Could not read Google Calendar accounts");
+  if (result.data) return JSON.parse(result.data) as GoogleAccount[];
+  const legacy = await store2Commands.getStr(
+    GOOGLE_STORE_SCOPE,
+    GOOGLE_TOKENS_KEY,
+  );
+  if (legacy.status === "error")
+    throw new Error("Could not read Google Calendar credentials");
+  const tokens =
+    legacy.data || window.localStorage.getItem(GOOGLE_OAUTH_TOKENS_KEY);
+  return tokens
+    ? [
+        {
+          id: GOOGLE_LOCAL_CONNECTION_ID,
+          tokens: JSON.parse(tokens) as StoredGoogleTokens,
+        },
+      ]
+    : [];
+}
+
+function updateAccounts(
+  update: (accounts: GoogleAccount[]) => GoogleAccount[],
+) {
+  const write = accountWrites.then(async () => {
+    const accounts = update(await readAccounts());
+    const result = await store2Commands.setStr(
+      GOOGLE_STORE_SCOPE,
+      GOOGLE_ACCOUNTS_KEY,
+      JSON.stringify(accounts),
+    );
+    if (result.status === "error")
+      throw new Error("Could not write Google Calendar credentials");
+    const clearLegacy = await store2Commands.setStr(
+      GOOGLE_STORE_SCOPE,
+      GOOGLE_TOKENS_KEY,
+      "",
+    );
+    if (clearLegacy.status === "error")
+      throw new Error("Could not clear old Google Calendar credentials");
+    const save = await store2Commands.save();
+    if (save.status === "error")
+      throw new Error("Could not persist Google Calendar credentials");
+    window.localStorage.removeItem(GOOGLE_OAUTH_TOKENS_KEY);
+  });
+  accountWrites = write.catch(() => {});
+  return write;
+}
+
+function withExpiry(tokens: GoogleTokenResponse): StoredGoogleTokens {
+  return {
     ...tokens,
     expires_at: tokens.expires_in
       ? Date.now() + tokens.expires_in * 1000
       : null,
   };
-
-  await persistGoogleTokens(JSON.stringify(stored));
 }
 
-async function persistGoogleTokens(value: string) {
-  const write = await store2Commands.setStr(
-    GOOGLE_STORE_SCOPE,
-    GOOGLE_TOKENS_KEY,
-    value,
-  );
-  if (write.status === "error")
-    throw new Error("Could not write Google Calendar credentials");
-  const save = await store2Commands.save();
-  if (save.status === "error")
-    throw new Error("Could not persist Google Calendar credentials");
-  window.localStorage.removeItem(GOOGLE_OAUTH_TOKENS_KEY);
+export async function listGoogleCalendarAccounts() {
+  return (await readAccounts()).map(({ id, email }) => ({ id, email }));
 }
 
 export async function hasGoogleCalendarConnection() {
-  const stored = await store2Commands.getStr(
-    GOOGLE_STORE_SCOPE,
-    GOOGLE_TOKENS_KEY,
-  );
-  if (stored.status === "error")
-    throw new Error("Could not read Google Calendar credentials");
-  if (stored.data) {
-    return true;
-  }
-
-  const legacy = window.localStorage.getItem(GOOGLE_OAUTH_TOKENS_KEY);
-  if (!legacy) {
-    return false;
-  }
-
-  await persistGoogleTokens(legacy);
-  return true;
+  return (await listGoogleCalendarAccounts()).length > 0;
 }
 
-async function loadStoredTokens(): Promise<StoredGoogleTokens | null> {
-  const stored = await store2Commands.getStr(
-    GOOGLE_STORE_SCOPE,
-    GOOGLE_TOKENS_KEY,
+export function disconnectGoogleCalendarAccount(id: string) {
+  return updateAccounts((accounts) =>
+    accounts.filter((account) => account.id !== id),
   );
-  if (stored.status !== "ok" || !stored.data) {
-    return null;
-  }
-
-  try {
-    return JSON.parse(stored.data) as StoredGoogleTokens;
-  } catch {
-    return null;
-  }
 }
 
-let pendingRefresh: Promise<string> | undefined;
-
-export async function getGoogleCalendarAccessToken(rejectedToken?: string) {
-  const stored = await loadStoredTokens();
-  if (!stored) {
-    throw new Error("Google Calendar is not connected");
-  }
-
+export async function getGoogleCalendarAccessToken(
+  connectionId: string,
+  rejectedToken?: string,
+) {
+  const stored = (await readAccounts()).find(
+    (account) => account.id === connectionId,
+  )?.tokens;
+  if (!stored) throw new Error("Google Calendar is not connected");
   if (
     stored.access_token !== rejectedToken &&
     (!stored.expires_at || stored.expires_at > Date.now() + 60_000)
-  ) {
+  )
     return stored.access_token;
+  let pending = pendingRefreshes.get(connectionId);
+  if (!pending) {
+    pending = refreshGoogleCalendarToken(connectionId, stored).finally(() =>
+      pendingRefreshes.delete(connectionId),
+    );
+    pendingRefreshes.set(connectionId, pending);
   }
-
-  pendingRefresh ??= refreshGoogleCalendarToken(stored).finally(() => {
-    pendingRefresh = undefined;
-  });
-  return pendingRefresh;
+  return pending;
 }
 
-async function refreshGoogleCalendarToken(stored: StoredGoogleTokens) {
+async function refreshGoogleCalendarToken(
+  connectionId: string,
+  stored: StoredGoogleTokens,
+) {
   if (!stored.refresh_token) {
     throw new Error("Google Calendar refresh token is missing");
   }
@@ -202,7 +236,13 @@ async function refreshGoogleCalendarToken(stored: StoredGoogleTokens) {
     ...refreshed,
     refresh_token: refreshed.refresh_token ?? stored.refresh_token,
   };
-  await storeTokens(next);
+  await updateAccounts((accounts) =>
+    accounts.map((account) =>
+      account.id === connectionId
+        ? { ...account, tokens: withExpiry(next) }
+        : account,
+    ),
+  );
   console.info("[calendar-sync] Google access token refreshed");
   return next.access_token;
 }
@@ -256,8 +296,55 @@ export async function connectGoogleCalendarFromCode({
   }
 
   const tokens = (await tokenResponse.json()) as GoogleTokenResponse;
-  await storeTokens(tokens);
-  await syncGoogleCalendarList(store, tokens.access_token);
+  const calendars = await googleCalendarPages<GoogleCalendarListEntry>(
+    new URL("https://www.googleapis.com/calendar/v3/users/me/calendarList"),
+    undefined,
+    tokens.access_token,
+  );
+  const email = calendars.find((calendar) => calendar.primary)?.id;
+  if (!email) throw new Error("Could not identify the Google Calendar account");
+  const accounts = await readAccounts();
+  let existing = accounts.find((account) => account.email === email);
+  const legacy = accounts.find(
+    (account) => account.id === GOOGLE_LOCAL_CONNECTION_ID && !account.email,
+  );
+  if (
+    !existing &&
+    legacy &&
+    store.getRowIds("calendars").some((id) => {
+      const calendar = store.getRow("calendars", id);
+      return (
+        calendar.connection_id === legacy.id &&
+        calendar.tracking_id_calendar === email &&
+        calendar.source === email
+      );
+    })
+  )
+    existing = legacy;
+  if (!existing && legacy) {
+    try {
+      const legacyCalendars = await listGoogleLocalCalendars(legacy.id);
+      if (legacyCalendars.find((calendar) => calendar.primary)?.id === email)
+        existing = legacy;
+    } catch {
+      // Preserve an inaccessible legacy account until the user can reconnect or remove it.
+    }
+  }
+  const connectionId =
+    existing?.id ?? `${GOOGLE_LOCAL_CONNECTION_PREFIX}${crypto.randomUUID()}`;
+  await updateAccounts((current) => {
+    const previous = current.find((account) => account.id === connectionId);
+    const account = {
+      id: connectionId,
+      email,
+      tokens: withExpiry({
+        ...tokens,
+        refresh_token: tokens.refresh_token ?? previous?.tokens.refresh_token,
+      }),
+    };
+    return [...current.filter((item) => item.id !== connectionId), account];
+  });
+  await syncGoogleCalendarList(store, connectionId, email, calendars);
 
   window.sessionStorage.removeItem(GOOGLE_OAUTH_VERIFIER_KEY);
   window.sessionStorage.removeItem(GOOGLE_OAUTH_REDIRECT_URI_KEY);
@@ -265,9 +352,11 @@ export async function connectGoogleCalendarFromCode({
 
 async function googleCalendarPages<T>(
   url: URL,
+  connectionId?: string,
   initialToken?: string,
 ): Promise<T[]> {
-  let token = initialToken ?? (await getGoogleCalendarAccessToken());
+  let token =
+    initialToken ?? (await getGoogleCalendarAccessToken(connectionId!));
   const items: T[] = [];
   do {
     const request = () =>
@@ -280,7 +369,9 @@ async function googleCalendarPages<T>(
       console.warn(
         "[calendar-sync] Google rejected access token, retrying with refreshed credentials",
       );
-      token = await getGoogleCalendarAccessToken(token);
+      if (!connectionId)
+        throw new Error("Google authorization token was rejected");
+      token = await getGoogleCalendarAccessToken(connectionId, token);
       response = await request();
     }
     if (!response.ok)
@@ -295,25 +386,26 @@ async function googleCalendarPages<T>(
   } while (true);
 }
 
-export function listGoogleLocalCalendars(accessToken?: string) {
+export function listGoogleLocalCalendars(connectionId: string) {
   return googleCalendarPages<GoogleCalendarListEntry>(
     new URL("https://www.googleapis.com/calendar/v3/users/me/calendarList"),
-    accessToken,
+    connectionId,
   );
 }
 
 async function syncGoogleCalendarList(
   store: Store<Schemas>,
-  accessToken: string,
+  connectionId: string,
+  email: string,
+  calendars: GoogleCalendarListEntry[],
 ) {
-  const calendars = await listGoogleLocalCalendars(accessToken);
   const userId = String(store.getValue("user_id") ?? DEFAULT_USER_ID);
 
   store.transaction(() => {
     for (const calendar of calendars) {
       const existingRowId = findCalendarByTrackingId(store, {
         provider: "google",
-        connectionId: GOOGLE_LOCAL_CONNECTION_ID,
+        connectionId,
         trackingId: calendar.id,
       });
       const rowId = existingRowId ?? crypto.randomUUID();
@@ -328,9 +420,9 @@ async function syncGoogleCalendarList(
         name: calendar.summaryOverride || calendar.summary || "Untitled",
         enabled: existing?.enabled ?? calendar.primary === true,
         provider: "google",
-        source: calendar.primary ? calendar.id : "Google",
+        source: email,
         color: calendar.backgroundColor || "#4285f4",
-        connection_id: GOOGLE_LOCAL_CONNECTION_ID,
+        connection_id: connectionId,
       });
     }
   });
@@ -339,10 +431,12 @@ async function syncGoogleCalendarList(
 }
 
 export async function listGoogleLocalEvents({
+  connectionId,
   calendarId,
   from,
   to,
 }: {
+  connectionId: string;
   calendarId: string;
   from: Date;
   to: Date;
@@ -356,7 +450,7 @@ export async function listGoogleLocalEvents({
   url.searchParams.set("orderBy", "startTime");
   url.searchParams.set("showDeleted", "false");
 
-  const items = await googleCalendarPages<GoogleEvent>(url);
+  const items = await googleCalendarPages<GoogleEvent>(url, connectionId);
   return items.filter((event) => event.status !== "cancelled");
 }
 

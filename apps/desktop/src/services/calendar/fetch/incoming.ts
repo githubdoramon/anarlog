@@ -10,7 +10,7 @@ import type {
 } from "./types";
 
 import {
-  GOOGLE_LOCAL_CONNECTION_ID,
+  isGoogleLocalConnection,
   listGoogleLocalEvents,
   type GoogleEvent,
 } from "~/calendar/google-local";
@@ -32,10 +32,7 @@ export async function fetchIncomingEvents(ctx: Ctx): Promise<{
   events: IncomingEvent[];
   participants: IncomingParticipants;
 }> {
-  if (
-    ctx.provider === "google" &&
-    ctx.connectionId === GOOGLE_LOCAL_CONNECTION_ID
-  ) {
+  if (ctx.provider === "google" && isGoogleLocalConnection(ctx.connectionId)) {
     return fetchGoogleLocalIncomingEvents(ctx);
   }
   if (ctx.provider === "outlook") {
@@ -97,6 +94,7 @@ async function fetchGoogleLocalIncomingEvents(ctx: Ctx): Promise<{
     trackingIds.map(async (trackingId) => {
       try {
         const googleEvents = await listGoogleLocalEvents({
+          connectionId: ctx.connectionId,
           calendarId: trackingId,
           from: ctx.from,
           to: ctx.to,

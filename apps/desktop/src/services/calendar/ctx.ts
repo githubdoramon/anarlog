@@ -8,8 +8,8 @@ import type {
 } from "@hypr/plugin-calendar";
 
 import {
-  GOOGLE_LOCAL_CONNECTION_ID,
-  hasGoogleCalendarConnection,
+  isGoogleLocalConnection,
+  listGoogleCalendarAccounts,
   listGoogleLocalCalendars,
 } from "~/calendar/google-local";
 import {
@@ -101,18 +101,20 @@ export async function getProviderConnections(): Promise<
     throw new Error(`Connection discovery failed: ${result.error}`);
   const connections = [...result.data];
 
-  if (await hasGoogleCalendarConnection()) {
-    const google = connections.find((item) => item.provider === "google");
-    if (google) {
-      google.connection_ids = Array.from(
-        new Set([...google.connection_ids, GOOGLE_LOCAL_CONNECTION_ID]),
-      );
-    } else {
-      connections.push({
-        provider: "google",
-        connection_ids: [GOOGLE_LOCAL_CONNECTION_ID],
-      });
-    }
+  const googleAccounts = await listGoogleCalendarAccounts();
+  const google = connections.find((item) => item.provider === "google");
+  if (google) {
+    google.connection_ids = Array.from(
+      new Set([
+        ...google.connection_ids,
+        ...googleAccounts.map(({ id }) => id),
+      ]),
+    );
+  } else {
+    connections.push({
+      provider: "google",
+      connection_ids: googleAccounts.map(({ id }) => id),
+    });
   }
 
   try {
@@ -143,18 +145,16 @@ export async function syncCalendars(
 
     for (const connectionId of connection_ids) {
       try {
-        if (
-          provider === "google" &&
-          connectionId === GOOGLE_LOCAL_CONNECTION_ID
-        ) {
-          const items = await listGoogleLocalCalendars();
+        if (provider === "google" && isGoogleLocalConnection(connectionId)) {
+          const items = await listGoogleLocalCalendars(connectionId);
           perConnection.push({
             connectionId,
             calendars: items.map((item) => ({
               provider,
               id: item.id,
               title: item.summaryOverride ?? item.summary ?? "Untitled",
-              source: item.primary ? item.id : "Google",
+              source:
+                items.find((calendar) => calendar.primary)?.id ?? "Google",
               color: item.backgroundColor ?? "#4285f4",
               is_primary: item.primary ?? false,
               can_edit: null,
@@ -265,7 +265,7 @@ export async function syncCalendars(
             enabled:
               existing?.enabled ??
               ((provider === "outlook" ||
-                connectionId === GOOGLE_LOCAL_CONNECTION_ID) &&
+                isGoogleLocalConnection(connectionId)) &&
                 cal.is_primary === true),
             provider,
             source: cal.source ?? undefined,

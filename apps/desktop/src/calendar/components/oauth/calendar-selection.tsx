@@ -83,7 +83,9 @@ export function useOAuthCalendarSelection(config: CalendarProvider) {
         singleSource ||
         config.displayName;
       const groupKey =
-        config.id === "outlook" ? (connectionId ?? source) : source;
+        config.id === "outlook" || config.id === "google"
+          ? (connectionId ?? source)
+          : source;
       if (!grouped.has(groupKey)) {
         grouped.set(groupKey, {
           connectionId,

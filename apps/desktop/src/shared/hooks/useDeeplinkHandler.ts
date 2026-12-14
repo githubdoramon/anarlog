@@ -91,9 +91,7 @@ export function useDeeplinkHandler() {
 
         void connectGoogleCalendarFromCode({ code, store })
           .then(() => {
-            void queryClient.invalidateQueries({
-              predicate: (query) => query.queryKey[0] === "integration-status",
-            });
+            refreshIntegrationState();
             openNew({ type: "calendar" });
           })
           .catch((e) => {
